@@ -4,7 +4,7 @@ pcall(require, "luarocks.loader")
 
 -- Personal functions
 local my_functions = require("myfunctions")
-local bindings = require("bindings")
+-- local bindings = require("bindings")
 
 -- local coords_xy = my_functions.get_loc()
 local coords_x = -31.3667 -- coords_xy[1]
@@ -81,7 +81,7 @@ editor_cmd = terminal .. " -e " .. editor
 
 -- Default modkey.
 modkey = "Mod4"
-modkey = bindings.modkey
+-- modkey = bindings.modkey
 
 -- Table of layouts to cover with awful.layout.inc, order matters.
 awful.layout.layouts = {
@@ -221,13 +221,13 @@ awful.screen.connect_for_each_screen(function(s)
 	-- Wallpaper
 	set_wallpaper(s)
 
-    -- Each screen has its own tag table.
-    --
-    local names =  { "1", "2", "3", "4", "5", "6", "7", "8", "9" }
-    -- awful.tag({ "1", "2", "3", "4", "5", "6", "7", "8", "9" }, s, awful.layout.layouts[1])
-    local l = awful.layout.suit  -- Just to save some typing: use an alias.
-    local layouts = { l.tile, l.tile, l.tile, l.tile, l.tile, l.tile, l.floating, l.tile, l.tile, }
-    awful.tag(names, s, layouts)
+	-- Each screen has its own tag table.
+	--
+	local names = { "1", "2", "3", "4", "5", "6", "7", "8", "9" }
+	-- awful.tag({ "1", "2", "3", "4", "5", "6", "7", "8", "9" }, s, awful.layout.layouts[1])
+	local l = awful.layout.suit -- Just to save some typing: use an alias.
+	local layouts = { l.tile, l.tile, l.tile, l.tile, l.tile, l.tile, l.floating, l.tile, l.tile }
+	awful.tag(names, s, layouts)
 
 	-- Create a promptbox for each screen
 	s.mypromptbox = awful.widget.prompt()
@@ -265,33 +265,33 @@ awful.screen.connect_for_each_screen(function(s)
 	-- Create the wibox
 	s.mywibox = awful.wibar({ position = "top", screen = s })
 
-    -- Add widgets to the wibox
-    s.mywibox:setup {
-        layout = wibox.layout.align.horizontal,
-        { -- Left widgets
-            layout = wibox.layout.fixed.horizontal,
-            -- mylauncher,
-            s.mytaglist,
-            s.mypromptbox,
-        },
-        -- Middle widget
-        s.mytasklist,
-        { -- Right widgets
-        layout = wibox.layout.fixed.horizontal,
-	    wibox.widget.textbox(' | '),
-            require("battery-widget") {},
-	    wibox.widget.textbox(' | '),
-            systray,
-            logout_menu_widget(),
-	    wibox.widget.textbox(' | '),
-            mytextclock,
-	    -- wibox.widget.textbox(' | '),
-             -- wibox.widget.textbox('VC:'),
-             -- vclock,
-	    wibox.widget.textbox(' | '),
-            s.mylayoutbox,
-        },
-    }
+	-- Add widgets to the wibox
+	s.mywibox:setup({
+		layout = wibox.layout.align.horizontal,
+		{ -- Left widgets
+			layout = wibox.layout.fixed.horizontal,
+			-- mylauncher,
+			s.mytaglist,
+			s.mypromptbox,
+		},
+		-- Middle widget
+		s.mytasklist,
+		{ -- Right widgets
+			layout = wibox.layout.fixed.horizontal,
+			wibox.widget.textbox(" | "),
+			require("battery-widget")({}),
+			wibox.widget.textbox(" | "),
+			systray,
+			logout_menu_widget(),
+			wibox.widget.textbox(" | "),
+			mytextclock,
+			-- wibox.widget.textbox(' | '),
+			-- wibox.widget.textbox('VC:'),
+			-- vclock,
+			wibox.widget.textbox(" | "),
+			s.mylayoutbox,
+		},
+	})
 end)
 -- }}}
 
@@ -535,59 +535,60 @@ awful.rules.rules = {
 		},
 	},
 
-    -- Floating clients.
-    { rule_any = {
-        instance = {
-          "DTA",  -- Firefox addon DownThemAll.
-          "copyq",  -- Includes session name in class.
-          "pinentry",
-        },
-        class = {
-          "Arandr",
-          "Blueman-manager",
-          "Gpick",
-          "Kruler",
-          "MessageWin",  -- kalarm.
-          "Sxiv",
-          "Tor Browser", -- Needs a fixed window size to avoid fingerprinting by screen size.
-          "Wpa_gui",
-          "veromix",
-          "xtightvncviewer",
-  	  "Connman-gtk",
-          "Toplevel"},
+	-- Floating clients.
+	{
+		rule_any = {
+			instance = {
+				"DTA", -- Firefox addon DownThemAll.
+				"copyq", -- Includes session name in class.
+				"pinentry",
+			},
+			class = {
+				"Arandr",
+				"Blueman-manager",
+				"Gpick",
+				"Kruler",
+				"MessageWin", -- kalarm.
+				"Sxiv",
+				"Tor Browser", -- Needs a fixed window size to avoid fingerprinting by screen size.
+				"Wpa_gui",
+				"veromix",
+				"xtightvncviewer",
+				"Connman-gtk",
+				"Toplevel",
+			},
 
-	-- Note that the name property shown in xprop might be set slightly
-	-- after creation of the client and the name shown there might not
-	-- match defined rules here.
-        name = {
-          "Event Tester",  -- xev.
-	  "Elder Scrolls Online",
-	  "float", -- Windows called just "float", using this with some scripts.
-	  "Volume Control",
-	  "Friends List*",
-          "[Gg]nuplot*",
-        },
-        role = {
-          "AlarmWindow",  -- Thunderbird's calendar.
-          "ConfigManager",  -- Thunderbird's about:config.
-          "pop-up",       -- e.g. Google Chrome's (detached) Developer Tools.
-        }
-      }, properties = { floating = true, ontop = true }},
+			-- Note that the name property shown in xprop might be set slightly
+			-- after creation of the client and the name shown there might not
+			-- match defined rules here.
+			name = {
+				"Event Tester", -- xev.
+				"Elder Scrolls Online",
+				"float", -- Windows called just "float", using this with some scripts.
+				"Volume Control",
+				"Friends List*",
+				"[Gg]nuplot*",
+			},
+			role = {
+				"AlarmWindow", -- Thunderbird's calendar.
+				"ConfigManager", -- Thunderbird's about:config.
+				"pop-up", -- e.g. Google Chrome's (detached) Developer Tools.
+			},
+		},
+		properties = { floating = true, ontop = true },
+	},
 
 	-- (Do not) Add titlebars to normal clients and dialogs
 	{ rule_any = { type = { "normal", "dialog" } }, properties = { titlebars_enabled = false } },
 
-    { rule = { class = "steam*" }, properties = { screen = 1, tag = "7" } },
-    { rule = { class = "obsidian" }, properties = { screen = 1, tag = "4" } },
-    { rule = { name = "btm" }, properties = { screen = 1, tag = "9" } },
+	{ rule = { class = "steam*" }, properties = { screen = 1, tag = "7" } },
+	{ rule = { class = "obsidian" }, properties = { screen = 1, tag = "4" } },
+	{ rule = { name = "btm" }, properties = { screen = 1, tag = "9" } },
 
-    -- Social media
-    { rule_any = { class = {"discord", "Ferdium"} },
-      properties = { screen = 1, tag = "6" }
-    },
-    { rule = { class  = "easyeffects"},
-      properties = { screen = 1, tag = "9" }
-    }
+	-- Social media
+	{ rule = { name = "vesktop" }, properties = { screen = 1, tag = "6" } },
+	{ rule_any = { class = { "discord", "Ferdium" } }, properties = { screen = 1, tag = "6" } },
+	{ rule = { class = "easyeffects" }, properties = { screen = 1, tag = "9" } },
 }
 -- }}}
 
@@ -689,7 +690,7 @@ client.connect_signal("manage", function(c)
 		return
 	end
 	local parent_client = awful.client.focus.history.get(c.screen, 1)
-	if parent_client and is_terminal(parent_client) then
+	if parent_client and is_terminal(parent_client) and not c.class:match("gnuplot_qt") then
 		parent_client.child_resize = c
 		c.floating = true
 		copy_size(c, parent_client)
