@@ -11,10 +11,6 @@ fi
 # Settings
 export USER_SCREEN_GAMMA=1
 
-export FPM_FC=gfortran
-export FPM_CC=gcc
-
-
 # Make it possible to write tildes on wsp?
 export GTK_IM_MODULE=xim
 
@@ -110,6 +106,10 @@ export FMOD_ALSA_DEVICE=pipewire
 export QT_QPA_PLATFORMTHEME="qt5ct"
 export QT_QPA_PLATFORMTHEME=gtk2
 export RADV_PERFTEST=gpl 
+
+export GTK_IM_MODULE=ibus
+export QT_IM_MODULE=ibus
+export XMODIFIERS=@im=ibus
 
 # [ -f "$HOME"/installs/intel/setvars.sh ] && source "$HOME"/installs/intel/setvars.sh intel64
 export PIPX_HOME="${XDG_DATA_HOME}/pipx"
