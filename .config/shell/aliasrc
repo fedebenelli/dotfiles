@@ -13,6 +13,7 @@ alias \
 
 alias \
         chadeos="code $HOME/docs/research/thermo/algos/yaeos" \
+        yi='pip install ~/docs/research/thermo/algos/yaeos/python/' \
         fp='xdg-open "$(fzf)"' \
         nva='nvim ~/.config/shell/aliasrc' \
         tosleep='sleep 1h; sudo systemctl suspend' \
