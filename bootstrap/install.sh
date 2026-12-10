@@ -63,6 +63,15 @@ main() {
     info "skipping packages (--no-packages)"
   fi
 
+  # Restore files damaged by older link.sh versions that self-linked through
+  # legacy directory symlinks, before converting those symlinks.
+  log "checking for self-referential dotfile links"
+  restore_self_links
+  if [[ "$REPAIR_RESTORED" -gt 0 ]]; then
+    ok "restored $REPAIR_RESTORED tracked file(s)"
+  fi
+  [[ "$REPAIR_MISSING" -eq 0 ]] || die "$REPAIR_MISSING tracked file(s) could not be restored"
+
   # Replace legacy whole-directory symlinks before creating per-file links.
   bash "$BOOTSTRAP_DIR/migrate.sh"
 

@@ -69,3 +69,57 @@ sudo_cmd() {
 not_root() {
   [[ "$EUID" -ne 0 ]] || die "run the bootstrap as your normal user, not root"
 }
+
+# is_managed_path RELPATH: paths that link.sh maps one-to-one into $HOME.
+is_managed_path() {
+  case "$1" in
+    .config/*|.local/scripts/*|.bashrc|.profile|.xinitrc) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# restore_self_links: repair tracked files that became symlinks to themselves.
+#
+# This is what happens when an older link.sh --force ran while a whole-directory
+# symlink (~/.config/<app> -> repo/.config/<app>) was still in place: the real
+# file was moved to <file>.bak.* inside the repo and replaced by a symlink that
+# points at itself. Restores the newest backup, or the git copy if there is no
+# backup. Sets REPAIR_RESTORED and REPAIR_MISSING.
+restore_self_links() {
+  REPAIR_RESTORED=0
+  REPAIR_MISSING=0
+
+  local rel src target bak cand
+  while IFS= read -r -d '' rel; do
+    is_managed_path "$rel" || continue
+    src="$REPO_DIR/$rel"
+    [[ -L "$src" ]] || continue
+    target="$(readlink -- "$src" 2>/dev/null || true)"
+    [[ "$target" == "$src" ]] || continue
+
+    bak=''
+    for cand in "$src".bak.*; do
+      [[ -e "$cand" ]] || continue
+      if [[ -z "$bak" || "$cand" -nt "$bak" ]]; then
+        bak="$cand"
+      fi
+    done
+
+    if [[ -n "$bak" ]]; then
+      warn "restoring $rel from $(basename -- "$bak")"
+      run rm -f -- "$src"
+      run mv -- "$bak" "$src"
+      REPAIR_RESTORED=$((REPAIR_RESTORED + 1))
+    else
+      warn "no backup for $rel; restoring from git"
+      if [[ "$DRY_RUN" == "1" ]]; then
+        printf '    (dry-run) git -C %q checkout -- %q\n' "$REPO_DIR" "$rel"
+        REPAIR_RESTORED=$((REPAIR_RESTORED + 1))
+      elif git -C "$REPO_DIR" checkout -- "$rel"; then
+        REPAIR_RESTORED=$((REPAIR_RESTORED + 1))
+      else
+        REPAIR_MISSING=$((REPAIR_MISSING + 1))
+      fi
+    fi
+  done < <(git -C "$REPO_DIR" ls-files -z)
+}

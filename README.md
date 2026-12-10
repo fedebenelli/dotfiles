@@ -67,6 +67,10 @@ Files that applications rewrite atomically may replace their symlink with a
 regular file. If that happens, re-run the linker; `--force` backs up the
 regular file first.
 
+`link.sh` refuses to run while a whole-directory symlink points into the repo
+(the old scheme). Run `install.sh` or `migrate.sh` first, or `repair.sh` if a
+previous `--force` run already damaged files.
+
 The repository itself lives at `~/.config/dotfiles`, so it is not linked.
 
 ## Bootstrap layout
@@ -77,13 +81,15 @@ bootstrap/
 ├── lib.sh         logging, dry-run and confirmation helpers
 ├── packages.sh    profile → pacman + yay
 ├── link.sh        per-file symlinks from git ls-files
+├── repair.sh      recover self-links left by an old --force run
 ├── migrate.sh     one-time conversion from the old directory-symlink scheme
 ├── vendor.sh      pinned third-party trees (awesome-wm-widgets)
 ├── post.sh        user-scoped post-install steps
 └── pkgs/          package manifests (minimal / base / full)
 ```
 
-`install.sh` runs, in order: packages, migration, links, vendor, post-install.
+`install.sh` runs, in order: packages, repair, migration, links, vendor,
+post-install.
 
 ### Updating package lists
 
@@ -118,6 +124,10 @@ These are machine- or taste-specific and documented instead of automated:
   `./bootstrap/install.sh --no-packages --no-post`.
 - **A tracked file was replaced by an app**: re-run
   `./bootstrap/install.sh --no-packages --no-post` (add `--force` if needed).
+- **`Too many levels of symbolic links`**: an older `link.sh --force` run
+  self-linked files through a whole-directory symlink. Run
+  `./bootstrap/repair.sh`; it restores the `.bak` (or git) copy first, then
+  migrates and links. `link.sh` now refuses to run in that state.
 - **Check what would happen**: `./bootstrap/install.sh --dry-run`.
 
 ## License
