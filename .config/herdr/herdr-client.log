@@ -1,0 +1,5 @@
+2026-12-09T20:53:38.442759Z  INFO herdr::logging: herdr starting event="app.startup" subsystem="client" outcome="started" pid=409310
+2026-12-09T20:53:38.442802Z  INFO herdr::client: connecting to server path=/home/ruther/.config/herdr/herdr-client.sock
+2026-12-09T20:53:38.687191Z  INFO herdr::client::handshake: endpoint handshake succeeded generation=1 server_version=0.9.5
+2026-12-09T20:53:42.891456Z  INFO herdr::client: client terminal unavailable; detaching err=I/O error (os error 5)
+2026-12-09T20:53:42.892295Z  INFO herdr::logging: herdr exiting event="app.shutdown" subsystem="client" outcome="completed" pid=409310

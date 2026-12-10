@@ -1,0 +1,45 @@
+{
+  "place": "none",
+  "title": "Runs",
+  "overlay": {
+    "kind": "window",
+    "at": {
+      "x": 0,
+      "y": 0
+    },
+    "width": 1,
+    "height": 0.46,
+    "frame": "none"
+  },
+  "palette": [
+    {
+      "title": "Runs: progress console",
+      "command": "mod.open",
+      "args": {
+        "name": "runs"
+      },
+      "words": "progress logs systemd jobs calculations runs",
+      "group": "Runs"
+    },
+    {
+      "title": "Runs: beside this pane",
+      "command": "pane.split",
+      "args": {
+        "direction": "right",
+        "mod": "runs"
+      },
+      "words": "progress logs dashboard runs",
+      "group": "Runs"
+    },
+    {
+      "title": "Runs: in a tab",
+      "command": "tab.new",
+      "args": {
+        "mod": "runs",
+        "name": "Runs"
+      },
+      "words": "progress logs dashboard runs",
+      "group": "Runs"
+    }
+  ]
+}
