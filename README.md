@@ -1,11 +1,122 @@
 # Dotfiles
 
-This are my current used dotfiles for my machines.
+Personal Linux (Arch) dotfiles: awesome/i3, kitty, Neovim, zsh/bash, ranger,
+mpd/ncmpcpp, zathura, pywal theming and the scripts in `~/.local/scripts`.
 
-## Software
+Configuration is versioned here; everything an application writes while
+running (histories, caches, telemetry, workspaces) stays in `$HOME` and is
+never committed. See [How linking works](#how-linking-works).
 
-- Terminal emulator: kitty
-- Image Viewer: sxiv
-- File Manager: Ranger
-- Window Manager: AwesomeWM
-- Editor: NeoVim
+## Install on a fresh machine
+
+```sh
+git clone git@github.com:fedebenelli/dotfiles.git ~/.config/dotfiles
+cd ~/.config/dotfiles
+./bootstrap/install.sh --base
+```
+
+Use the HTTPS URL if SSH keys are not configured yet. Run it as your normal
+user (not root); it asks for `sudo` when installing packages.
+
+The default `--base` profile installs a usable desktop: shell, X11 + awesome,
+kitty, Neovim, fonts, PipeWire, NetworkManager/Bluetooth, Firefox, Ranger and
+pywal. Use `--minimal` for a smaller set or `--full` to reproduce every
+package installed on the reference machine.
+
+| Option | Effect |
+|---|---|
+| `--minimal` | Smallest profile (shell + X/awesome + editor + fonts + audio/network). |
+| `--base` | **Default.** Minimal plus the applications the configs launch. |
+| `--full` | Every explicitly installed package from the reference machine. |
+| `--no-packages` | Only link dotfiles; do not install packages. |
+| `--no-post` | Skip MPD directories, Syncthing service, default browser. |
+| `--system` | Also apply system tweaks (blacklist the PC speaker). |
+| `--upgrade` | Run a full `pacman -Syu` before installing packages. |
+| `--force` | Back up conflicting files instead of skipping them. |
+| `--dry-run` | Print what would change and exit. |
+| `--yes` | Do not ask for confirmations. |
+
+After the first run, restart the shell (or log out and back in). The X session
+starts with `startx` from `~/.xinitrc`.
+
+### Requirements
+
+- Arch Linux (package installation is `pacman`/`yay` based).
+- `git`, `sudo`, network access.
+- For AUR packages the bootstrap builds `yay-bin` automatically.
+
+## How linking works
+
+`bootstrap/link.sh` reads `git ls-files` and creates **one symlink per tracked
+file**:
+
+```
+~/.config/kitty/kitty.conf  ->  ~/.config/dotfiles/.config/kitty/kitty.conf
+~/.bashrc                   ->  ~/.config/dotfiles/.bashrc
+```
+
+Only tracked paths are linked, so:
+
+- runtime files created by an app stay in `$HOME` and never appear in
+  `git status`;
+- adding a new dotfile means `git add` and re-running
+  `./bootstrap/install.sh --no-packages`;
+- deleting a tracked file removes its link on the next run.
+
+Files that applications rewrite atomically may replace their symlink with a
+regular file. If that happens, re-run the linker; `--force` backs up the
+regular file first.
+
+The repository itself lives at `~/.config/dotfiles`, so it is not linked.
+
+## Bootstrap layout
+
+```
+bootstrap/
+├── install.sh     entrypoint and option parsing
+├── lib.sh         logging, dry-run and confirmation helpers
+├── packages.sh    profile → pacman + yay
+├── link.sh        per-file symlinks from git ls-files
+├── migrate.sh     one-time conversion from the old directory-symlink scheme
+├── vendor.sh      pinned third-party trees (awesome-wm-widgets)
+├── post.sh        user-scoped post-install steps
+└── pkgs/          package manifests (minimal / base / full)
+```
+
+`install.sh` runs, in order: packages, migration, links, vendor, post-install.
+
+### Updating package lists
+
+The full profiles are a snapshot of the reference machine:
+
+```sh
+pacman -Qqen | sort > bootstrap/pkgs/full.arch
+pacman -Qqem | grep -v -- '-debug$' | sort > bootstrap/pkgs/full.aur
+```
+
+`minimal.arch` and `base.arch` are maintained by hand. See
+`bootstrap/pkgs/README.md`.
+
+## Manual steps kept out of the bootstrap
+
+These are machine- or taste-specific and documented instead of automated:
+
+- Cloning the private/personal repositories referenced from `~/.profile`
+  (`RefactorF4Acc`, GAMS, virtualenvs).
+- Building `alacritty-colorscheme` (only needed by `update-alacritty`).
+- Restoring CalDAV credentials under `~/.config/calcurse/caldav/`.
+- Jupyter notebook password (`~/.config/jupyter/jupyter_notebook_config.json`).
+- `git config user.name` / `user.email`, SSH and GPG keys.
+
+## Troubleshooting
+
+- **`awesome` fails to start**: `bootstrap/vendor.sh` must have cloned
+  `~/.config/awesome/awesome-wm-widgets`. Re-run
+  `./bootstrap/install.sh --no-packages --no-post`.
+- **A tracked file was replaced by an app**: re-run
+  `./bootstrap/install.sh --no-packages --no-post` (add `--force` if needed).
+- **Check what would happen**: `./bootstrap/install.sh --dry-run`.
+
+## License
+
+Personal configuration, provided as-is.

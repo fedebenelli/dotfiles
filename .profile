@@ -97,7 +97,7 @@ export PYTHONHISTFILE="$XDG_CONFIG_HOME"/python/python_history
 export BASH_HISTORY="$XDG_CONFIG_HOME/shell/bash/history"
 
 # Fortran refactor tool that uses perl
-export RF4A_DIR="/home/ruther/installs/RefactorF4Acc"
+export RF4A_DIR="$HOME/installs/RefactorF4Acc"
 export PERL5LIB="$PERL5LIB:$RF4A_DIR"
 export PATH="$PATH:$RF4A_DIR/bin"
 

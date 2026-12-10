@@ -1,0 +1,68 @@
+# ---------------------------------------------------------------------------
+# Runtime state, logs, caches and machine-generated files.
+# Only user configuration is versioned; everything an app writes while running
+# stays in $HOME (see bootstrap/link.sh, which links tracked files only).
+# ---------------------------------------------------------------------------
+
+# herdr (runtime)
+/.config/herdr/
+
+# herdr-app: bundled UI assets, runtime state and generated typings.
+# User settings kept: settings.json, keys.json, themes/, layouts/, mods/
+/.config/herdr-app/AGENTS.md
+/.config/herdr-app/herdr.d.ts
+/.config/herdr-app/gpui-kit.d.ts
+/.config/herdr-app/installed.json
+/.config/herdr-app/shared.json
+/.config/herdr-app/seen.json
+/.config/herdr-app/view.json
+/.config/herdr-app/window.json
+/.config/herdr-app/runs.json
+/.config/herdr-app/update-notes.json
+/.config/herdr-app/data/
+/.config/herdr-app/telemetry/
+/.config/herdr-app/update-notes-media/
+/.config/herdr-app/frame/
+/.config/herdr-app/icons/
+/.config/herdr-app/mods/*/gpui-kit.d.ts
+
+# Jupyter: generated config (contains a password hash), workspaces and markers
+/.config/jupyter/jupyter_notebook_config.json
+/.config/jupyter/migrated
+/.config/jupyter/lab/workspaces/
+
+# IPython runtime
+/.config/ipython/profile_default/db/
+/.config/ipython/profile_default/history.sqlite
+/.config/ipython/profile_default/log/
+/.config/ipython/profile_default/pid/
+/.config/ipython/profile_default/security/
+
+# pywal per-wallpaper cache (contains absolute personal paths)
+/.config/colors/*/schemes/
+
+# CalDAV credentials
+/.config/calcurse/caldav/
+
+# Editor/terminal artifacts
+/.config/nvim/.netrwhist
+/.config/nvim/init.vim.b
+/.config/shell/zsh_history
+/.config/shell/zsh/zsh_history
+/.config/nnn/.history
+/.config/ncmpcpp/error.log
+/.config/ncmpcpp/cue.log
+/.config/dunst/*.old
+/.config/ranger/plugins/__pycache__/
+
+# Third-party trees fetched by bootstrap/vendor.sh
+/.config/awesome/awesome-wm-widgets/
+
+# App data that must never be linked into the repo
+/.config/opencode/
+
+# Generic noise
+*.bak
+*.swp
+*.swo
+*~

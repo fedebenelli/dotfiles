@@ -192,7 +192,7 @@ set $ws8 "8"
 set $ws9 "9: lucrecita"
 set $ws10 "10: PC Stats"
 
-#exec --no-startup-id "i3-msg 'workspace 3; append_layout /home/ruther/.config/i3/layouts/steam'"
+#exec --no-startup-id "i3-msg 'workspace 3; append_layout ~/.config/i3/layouts/steam'"
 
 
 # switch to workspace

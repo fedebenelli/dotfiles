@@ -42,8 +42,8 @@ return {
 			-- If you want to use the home shortcut '~' here you need to call 'vim.fn.expand'.
 			-- E.g. "BufReadPre " .. vim.fn.expand "~" .. "/my-vault/*.md"
 			-- refer to `:h file-pattern` for more examples
-			"BufReadPre /home/ruther/docs/research/thermo/notes/PhD/*.md",
-			"BufNewFile /home/ruther/docs/research/thermo/notes/PhD/*.md",
+			"BufReadPre " .. vim.fn.expand("~") .. "/docs/research/thermo/notes/PhD/*.md",
+			"BufNewFile " .. vim.fn.expand("~") .. "/docs/research/thermo/notes/PhD/*.md",
 		},
 		dependencies = {
 			-- Required.
