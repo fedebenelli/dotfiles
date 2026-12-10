@@ -87,9 +87,6 @@ super + shift + b
 super + shift + r
 	exec $TERMINAL -e ranger
 
-super + shift + k
-	exec dmenukaomoji
-
 super + t
 	exec td edit
 

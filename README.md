@@ -103,7 +103,10 @@ These are machine- or taste-specific and documented instead of automated:
 
 - Cloning the private/personal repositories referenced from `~/.profile`
   (`RefactorF4Acc`, GAMS, virtualenvs).
-- Building `alacritty-colorscheme` (only needed by `update-alacritty`).
+- Installing `syncthingtray` if you want the tray icon (the Syncthing service
+  itself is enabled by the bootstrap).
+- Installing `alacritty-colorscheme` for live Alacritty theming;
+  `update-alacritty` writes the pywal colors without it.
 - Restoring CalDAV credentials under `~/.config/calcurse/caldav/`.
 - Jupyter notebook password (`~/.config/jupyter/jupyter_notebook_config.json`).
 - `git config user.name` / `user.email`, SSH and GPG keys.

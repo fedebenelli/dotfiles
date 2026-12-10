@@ -1,9 +1,23 @@
 #!/bin/sh
 
+# Apply the pywal colors to Alacritty.
+#
+# Optional: alacritty-colorscheme (https://pypi.org/project/alacritty-colorscheme/)
+# applies the scheme to a running Alacritty. Without it, the colors file is
+# still written so a future Alacritty start can import it.
+
+command -v alacritty >/dev/null 2>&1 || exit 0
+
 file="$1"
 [ -z "$1" ] &&
 	file="${XDG_CACHE_HOME:-$HOME/.cache}/wal/alacritty-colors.yml"
-[ -f "$file" ] &&
-	echo "Setting Alacritty colors with $file"
-	cp "$file" "${XDG_CONFIG_HOME:-$HOME/.config}/alacritty/colors/wal.yml"
-alacritty-colorscheme apply wal.yml
+
+[ -f "$file" ] || exit 0
+
+dest="${XDG_CONFIG_HOME:-$HOME/.config}/alacritty/colors/wal.yml"
+mkdir -p "$(dirname "$dest")"
+echo "Setting Alacritty colors with $file"
+cp "$file" "$dest"
+
+command -v alacritty-colorscheme >/dev/null 2>&1 &&
+	alacritty-colorscheme apply wal.yml

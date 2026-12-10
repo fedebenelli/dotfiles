@@ -49,7 +49,9 @@ pasystray &
 # set_sink set &
 
 # Sync files
-syncthingtray --wait &
+if command -v syncthingtray >/dev/null 2>&1; then
+	syncthingtray --wait &
+fi
 
 # Start wm
 

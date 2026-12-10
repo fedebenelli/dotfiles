@@ -41,7 +41,6 @@ for_window [title="Ripcord Voice Chat"] floating enable
 
 # - > My bindings
 # ---------------
-#bindsym $mod+q exec dmenukaomoji
 
 # -> Volume
 #bindsym $mod+Shift+KP_Add exec amixer -c 0 set Master 5+
