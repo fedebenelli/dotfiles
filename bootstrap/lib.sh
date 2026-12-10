@@ -89,13 +89,15 @@ restore_self_links() {
   REPAIR_RESTORED=0
   REPAIR_MISSING=0
 
-  local rel src target bak cand
-  while IFS= read -r -d '' rel; do
+  local meta rel mode src bak cand
+  while IFS=$'\t' read -r -d '' meta rel; do
+    mode="${meta%% *}"
+    # Only files git records as regular files can be damaged this way; the two
+    # legitimately tracked symlinks use mode 120000 and must stay symlinks.
+    [[ "$mode" == "100644" || "$mode" == "100755" ]] || continue
     is_managed_path "$rel" || continue
     src="$REPO_DIR/$rel"
     [[ -L "$src" ]] || continue
-    target="$(readlink -- "$src" 2>/dev/null || true)"
-    [[ "$target" == "$src" ]] || continue
 
     bak=''
     for cand in "$src".bak.*; do
@@ -121,5 +123,5 @@ restore_self_links() {
         REPAIR_MISSING=$((REPAIR_MISSING + 1))
       fi
     fi
-  done < <(git -C "$REPO_DIR" ls-files -z)
+  done < <(git -C "$REPO_DIR" ls-files -s -z)
 }
