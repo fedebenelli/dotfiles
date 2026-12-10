@@ -12,6 +12,18 @@
 
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 
+parse_args() {
+  while [[ "$#" -gt 0 ]]; do
+    case "$1" in
+      --dry-run) DRY_RUN=1 ;;
+      --yes|-y) ASSUME_YES=1 ;;
+      -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+      *) die "unknown option: $1" ;;
+    esac
+    shift
+  done
+}
+
 # List legacy directory symlinks that point inside the repo.
 find_legacy_links() {
   local dest target
@@ -24,6 +36,35 @@ find_legacy_links() {
     esac
   done
   shopt -u nullglob
+}
+
+# move_out ABS_PATH REL_PATH
+# Move an untracked path from the repo to the equivalent location in $HOME.
+move_out() {
+  local abs="$1" rel="$2" out="$HOME/$2"
+  run mkdir -p -- "$(dirname -- "$out")"
+  run mv -f -- "$abs" "$out"
+}
+
+# Recursively move untracked entries. A subtree with no tracked files is moved
+# in one operation; only mixed directories are walked.
+move_untracked_entries() {
+  local abs="$1" rel="$2" entry name relentry
+
+  while IFS= read -r -d '' entry; do
+    name="$(basename -- "$entry")"
+    relentry="$rel/$name"
+
+    if [[ -d "$entry" ]]; then
+      if [[ -z "$(git -C "$REPO_DIR" ls-files -- "$relentry")" ]]; then
+        move_out "$entry" "$relentry"
+      else
+        move_untracked_entries "$entry" "$relentry"
+      fi
+    elif [[ -z "$(git -C "$REPO_DIR" ls-files -- "$relentry")" ]]; then
+      move_out "$entry" "$relentry"
+    fi
+  done < <(find "$abs" -mindepth 1 -maxdepth 1 -print0)
 }
 
 migrate_one() {
@@ -48,22 +89,15 @@ migrate_one() {
   run rm -f -- "$dest"
   run mkdir -p -- "$dest"
 
-  local relf src out
-  for relf in "${others[@]}"; do
-    [[ -n "$relf" ]] || continue
-    src="$REPO_DIR/$relf"
-    out="$HOME/$relf"
-    [[ -e "$src" ]] || continue
-    run mkdir -p -- "$(dirname -- "$out")"
-    run mv -f -- "$src" "$out"
-  done
+  move_untracked_entries "$target" "$rel"
 
   if [[ "$DRY_RUN" != "1" ]]; then
-    find "$REPO_DIR/$rel" -mindepth 1 -type d -empty -delete 2>/dev/null || true
+    find "$target" -mindepth 1 -type d -empty -delete 2>/dev/null || true
   fi
 }
 
 main() {
+  parse_args "$@"
   local -a legacy=()
   mapfile -d '' legacy < <(find_legacy_links)
 

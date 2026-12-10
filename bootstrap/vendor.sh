@@ -15,7 +15,7 @@ install_awesome_widgets() {
     return 0
   fi
   if [[ -e "$dest" ]]; then
-    warn "$dest exists but is not a git checkout; leaving it untouched"
+    info "using existing $dest (not a git checkout, left untouched)"
     return 0
   fi
 

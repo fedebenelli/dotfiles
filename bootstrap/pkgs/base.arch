@@ -1,16 +1,17 @@
 # Base profile additions (on top of minimal.arch): everyday applications and
-# utilities used by the window manager, the scripts in ~/.local/scripts and the
-# shell configuration.
+# utilities used by the window manager, ~/.local/scripts and the shell.
 7zip
 alacritty
 arandr
 autorandr
 bat
+brightnessctl
 btop
 calcurse
 cpupower
 easyeffects
 fd
+flameshot
 hwinfo
 imagemagick
 inotify-tools
@@ -19,6 +20,7 @@ lazygit
 lxappearance
 mpd
 mpv
+ncmpcpp
 networkmanager-openvpn
 newsboat
 nnn
@@ -26,10 +28,10 @@ notification-daemon
 pasystray
 pavucontrol
 powertop
+rclone
 redshift
 reflector
 ripgrep
-rclone
 rofi-calc
 smartmontools
 sxiv

@@ -11,6 +11,19 @@ source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 
 FORCE="${FORCE:-0}"
 
+parse_args() {
+  while [[ "$#" -gt 0 ]]; do
+    case "$1" in
+      --force) FORCE=1 ;;
+      --dry-run) DRY_RUN=1 ;;
+      --yes|-y) ASSUME_YES=1 ;;
+      -h|--help) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+      *) die "unknown option: $1" ;;
+    esac
+    shift
+  done
+}
+
 # Files that belong in $HOME directly; everything else under .config/ and
 # .local/scripts/ is mapped one-to-one.
 is_managed_path() {
@@ -53,6 +66,7 @@ link_one() {
 }
 
 main() {
+  parse_args "$@"
   [[ -d "$REPO_DIR/.git" ]] || die "not a git checkout: $REPO_DIR"
 
   local rel count=0 skipped=0

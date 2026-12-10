@@ -6,6 +6,19 @@ source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 
 SYSTEM_TWEAKS="${SYSTEM_TWEAKS:-0}"
 
+parse_args() {
+  while [[ "$#" -gt 0 ]]; do
+    case "$1" in
+      --system) SYSTEM_TWEAKS=1 ;;
+      --dry-run) DRY_RUN=1 ;;
+      --yes|-y) ASSUME_YES=1 ;;
+      -h|--help) sed -n '2,5p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+      *) die "unknown option: $1" ;;
+    esac
+    shift
+  done
+}
+
 setup_mpd() {
   local dir="${XDG_DATA_HOME:-$HOME/.local/share}/mpd/playlists"
   log "MPD playlists: $dir"
@@ -49,6 +62,7 @@ setup_system_tweaks() {
 }
 
 main() {
+  parse_args "$@"
   setup_mpd
   setup_syncthing
   setup_default_browser

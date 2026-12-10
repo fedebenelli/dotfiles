@@ -3,9 +3,9 @@
 awesome
 base-devel
 bash-completion
+blueman
 bluez
 bluez-utils
-blueman
 curl
 dmenu
 dunst
@@ -21,9 +21,9 @@ man-db
 neovim
 network-manager-applet
 networkmanager
+nodejs
 noto-fonts
 noto-fonts-emoji
-nodejs
 openssh
 pacman-contrib
 picom
@@ -49,6 +49,7 @@ wireplumber
 xclip
 xdotool
 xorg-server
+xorg-setxkbmap
 xorg-xev
 xorg-xinit
 xorg-xinput

@@ -13,6 +13,20 @@ source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 PROFILE="${PROFILE:-base}"
 UPGRADE="${UPGRADE:-0}"
 
+parse_args() {
+  while [[ "$#" -gt 0 ]]; do
+    case "$1" in
+      --minimal|--base|--full) PROFILE="${1#--}" ;;
+      --upgrade) UPGRADE=1 ;;
+      --dry-run) DRY_RUN=1 ;;
+      --yes|-y) ASSUME_YES=1 ;;
+      -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+      *) die "unknown option: $1" ;;
+    esac
+    shift
+  done
+}
+
 PKG_DIR="$BOOTSTRAP_DIR/pkgs"
 
 arch_files_for() {
@@ -59,6 +73,7 @@ install_yay() {
 }
 
 main() {
+  parse_args "$@"
   require_arch
 
   local native aur
