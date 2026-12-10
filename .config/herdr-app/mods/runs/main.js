@@ -6,7 +6,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import {
-  agents, spaces, exec, hc, theme, settings, props, closeOverlay, notify, playSound,
+  agents, spaces, machines, exec, hc, theme, settings, props, closeOverlay, notify, playSound,
   window, checking, readTextFile, writeTextFile, appHome, home, run, pickFolder,
   nextCommand,
 } from "herdr";
@@ -21,25 +21,39 @@ const MINUTE = 60000;
 const RECENT = 240; // minutes a log counts as "recent" for discovery
 
 const q = (p) => `'${String(p).replace(/'/g, `'\\''`)}'`;
-const radix = (n) => (Number(n) || 0).toString();
 
 function pretty(path) {
   const base = String(path).split("/").pop() ?? "";
   return base.replace(/\.(log|out|txt)$/i, "").replace(/[_-]+/g, " ").trim() || base;
 }
 
-function normLog(path, wd) {
+function normLog(path, wd, homeDir) {
   if (!path) return null;
   let p = String(path).trim();
   if (!p) return null;
-  if (p.startsWith("~/")) p = `${home()}/${p.slice(2)}`;
+  if (p.startsWith("~/")) p = `${homeDir ?? home()}/${p.slice(2)}`;
   if (!p.startsWith("/")) p = wd ? `${wd}/${p}` : null;
   return p ? p.replace(/\/{2,}/g, "/") : null;
 }
 
-async function runningUnits() {
+// A machine's home, since `~` in runs.json means that machine's, not this one's.
+const homes = new Map();
+async function homeFor(machine) {
+  if (!machine) return home();
+  if (homes.has(machine)) return homes.get(machine);
   try {
-    const r = await exec("systemctl", ["--user", "list-units", "--type=service", "--state=running", "--no-legend", "--plain"], { timeout: 6000 });
+    const r = await exec("sh", ["-c", 'printf %s "$HOME"'], { on: machine, timeout: 8000 });
+    const dir = r.stdout.trim();
+    if (dir) homes.set(machine, dir);
+    return dir || "/";
+  } catch {
+    return "/";
+  }
+}
+
+async function runningUnits(on) {
+  try {
+    const r = await exec("systemctl", ["--user", "list-units", "--type=service", "--state=running", "--no-legend", "--plain"], { on, timeout: 6000 });
     if (r.code !== 0) return [];
     return [...new Set(r.stdout.split("\n").map((l) => l.trim().split(/\s+/)[0]).filter((u) => u && u.endsWith(".service")))];
   } catch {
@@ -47,9 +61,9 @@ async function runningUnits() {
   }
 }
 
-async function unitInfo(unit) {
+async function unitInfo(unit, on) {
   try {
-    const r = await exec("systemctl", ["--user", "show", unit, "-p", "Id", "-p", "ActiveState", "-p", "WorkingDirectory", "-p", "ExecStart", "-p", "MemoryCurrent", "-p", "MemoryMax"], { timeout: 6000 });
+    const r = await exec("systemctl", ["--user", "show", unit, "-p", "Id", "-p", "ActiveState", "-p", "WorkingDirectory", "-p", "ExecStart", "-p", "MemoryCurrent", "-p", "MemoryMax"], { on, timeout: 6000 });
     const out = {};
     for (const line of strip(r.stdout).split("\n")) {
       const i = line.indexOf("=");
@@ -69,53 +83,100 @@ async function unitInfo(unit) {
   }
 }
 
-async function newestLog(wd) {
+async function newestLog(wd, on) {
   if (!wd) return null;
   try {
-    const r = await exec("sh", ["-c", `find ${q(wd)} -maxdepth 2 -type f -name '*.log' -printf '%T@\\t%p\\n' 2>/dev/null | sort -nr | head -1 | cut -f2-`], { timeout: 6000 });
+    const r = await exec("sh", ["-c", `find ${q(wd)} -maxdepth 2 -type f -name '*.log' -printf '%T@\\t%p\\n' 2>/dev/null | sort -nr | head -1 | cut -f2-`], { on, timeout: 6000 });
     return r.stdout.trim() || null;
   } catch {
     return null;
   }
 }
 
-async function recentLogs(bases) {
-  const dirs = bases.filter((b) => b && b !== "/" && b !== home());
+async function recentLogs(bases, on, homeDir) {
+  const dirs = bases.filter((b) => b && b !== "/" && b !== (homeDir ?? home()));
   if (!dirs.length) return [];
   const roots = dirs.map(q).join(" ");
   const script = `for b in ${roots}; do [ -d "$b" ] && find "$b" -maxdepth 4 \\( -name node_modules -o -name .git -o -name .venv -o -name venv -o -name __pycache__ -o -name .cache -o -name .mypy_cache \\) -prune -o -type f -name '*.log' -mmin -${RECENT} -printf '%T@\\t%p\\n' 2>/dev/null; done | sort -nr | head -24`;
   try {
-    const r = await exec("sh", ["-c", script], { timeout: 9000 });
+    const r = await exec("sh", ["-c", script], { on, timeout: 9000 });
     return r.stdout.split("\n").map((l) => l.split("\t")[1]).filter(Boolean);
   } catch {
     return [];
   }
 }
 
-// systemd first (it knows where the output goes), then anything else being written.
-async function discover(config) {
-  const units = (await Promise.all((await runningUnits()).map(unitInfo))).filter(Boolean);
+// A configured scan folder is a plain path (tried on every machine, so one entry works
+// from a laptop and from the server) or {folder, machine} to pin it to one.
+function scanFor(config, on) {
+  const out = [];
+  for (const entry of config.scan ?? []) {
+    if (typeof entry === "string") {
+      out.push(entry);
+    } else if (entry && typeof entry === "object" && entry.folder) {
+      if ((entry.machine ?? null) === on) out.push(entry.folder);
+    }
+  }
+  return out;
+}
+
+// One machine's runs: systemd first (it knows where the output goes), then anything else
+// being written there.
+async function discoverOn(config, on) {
   const jobs = new Map();
+  const key = (log) => `${on ?? ""}|${log}`;
+  const units = (await Promise.all((await runningUnits(on)).map((u) => unitInfo(u, on)))).filter(Boolean);
+  const homeDir = await homeFor(on);
   for (const u of units) {
-    const log = normLog(u.log, u.wd) ?? (await newestLog(u.wd));
+    const log = normLog(u.log, u.wd, homeDir) ?? (await newestLog(u.wd, on));
     if (!log) continue;
-    jobs.set(log, { label: pretty(u.name), log, unit: u.name, wd: u.wd, mem: u.mem, memMax: u.memMax, active: u.active, auto: true });
+    jobs.set(key(log), {
+      label: pretty(u.name), log, machine: on, unit: u.name, wd: u.wd,
+      mem: u.mem, memMax: u.memMax, active: u.active, auto: true,
+    });
   }
   const bases = [
-    ...(config.scan ?? []),
+    ...scanFor(config, on),
     ...units.map((u) => u.wd),
-    ...spaces().filter((p) => !p.machine).map((p) => p.folder),
+    ...spaces().filter((p) => (p.machine ?? null) === on).map((p) => p.folder),
   ].filter(Boolean);
-  for (const log of await recentLogs(bases)) {
-    const p = normLog(log);
-    if (!p || jobs.has(p)) continue;
-    jobs.set(p, { label: pretty(p), log: p, unit: null, active: false, auto: true });
+  for (const found of await recentLogs(bases, on, homeDir)) {
+    const log = normLog(found, null, homeDir);
+    if (!log || jobs.has(key(log))) continue;
+    jobs.set(key(log), { label: pretty(log), log, machine: on, unit: null, active: false, auto: true });
   }
+  return jobs;
+}
+
+// A run counts wherever it lives, so every machine the window can reach is asked on its
+// own side. A machine still loading has a core that answers; only an offline one is skipped.
+async function discover(config) {
+  const known = machines();
+  const reachable = (known.length ? known : [{ name: null, layout: "ready" }])
+    .filter((m) => m.layout !== "unavailable");
+  const problems = [];
+
+  const perMachine = await Promise.all(reachable.map(async (target) => {
+    const on = target.name ?? null;
+    try {
+      return await discoverOn(config, on);
+    } catch (error) {
+      problems.push({ machine: on, message: String(error?.message ?? error) });
+      return new Map();
+    }
+  }));
+
+  const jobs = new Map();
+  for (const found of perMachine) for (const [id, job] of found) jobs.set(id, job);
+
   for (const entry of config.jobs ?? []) {
-    const p = normLog(entry.log, entry.wd);
-    if (!p) continue;
-    const job = jobs.get(p) ?? { label: pretty(p), log: p, unit: null, active: false };
-    jobs.set(p, {
+    const on = entry.machine ?? null;
+    if (!reachable.some((m) => (m.name ?? null) === on)) continue;
+    const log = normLog(entry.log, entry.wd, await homeFor(on));
+    if (!log) continue;
+    const id = `${on ?? ""}|${log}`;
+    const job = jobs.get(id) ?? { label: pretty(log), log, machine: on, unit: null, active: false };
+    jobs.set(id, {
       ...job,
       label: entry.label || job.label,
       unit: entry.unit || job.unit,
@@ -124,12 +185,24 @@ async function discover(config) {
       auto: false,
     });
   }
-  return [...jobs.values()];
+
+  // A shared home can show the same log from this computer and from the machine that
+  // owns it; keep the richer row (the one with a unit, active first).
+  const best = new Map();
+  const rank = (job) => (job.unit ? 2 : 0) + (job.active ? 4 : 0) + (job.auto === false ? 1 : 0);
+  for (const job of jobs.values()) {
+    const seen = best.get(job.log);
+    if (!seen) { best.set(job.log, job); continue; }
+    const mixed = (seen.machine ?? null) !== (job.machine ?? null) && (!seen.machine || !job.machine);
+    if (mixed && rank(job) > rank(seen)) best.set(job.log, job);
+    else if (!mixed) best.set(`${job.machine ?? ""}|${job.log}`, job);
+  }
+  return { jobs: [...best.values()], problems };
 }
 
 async function readLog(job) {
   try {
-    const r = await exec("sh", ["-c", `f=${q(job.log)}; if [ -f "$f" ]; then stat -c '%Y %s' -- "$f" 2>/dev/null; tail -n 400 -- "$f" 2>/dev/null; else echo MISSING; fi`], { timeout: 10000 });
+    const r = await exec("sh", ["-c", `f=${q(job.log)}; if [ -f "$f" ]; then stat -c '%Y %s' -- "$f" 2>/dev/null; tail -n 400 -- "$f" 2>/dev/null; else echo MISSING; fi`], { on: job.machine ?? null, timeout: 10000 });
     if (r.stdout.startsWith("MISSING")) return { ...job, exists: false };
     const cut = r.stdout.indexOf("\n");
     const [mtime, size] = r.stdout.slice(0, cut).trim().split(/\s+/).map(Number);
@@ -163,7 +236,7 @@ async function readLog(job) {
 async function unitState(job) {
   if (!job.unit) return job;
   try {
-    const r = await exec("systemctl", ["--user", "show", job.unit, "-p", "ActiveState", "-p", "MemoryCurrent", "-p", "MemoryMax"], { timeout: 6000 });
+    const r = await exec("systemctl", ["--user", "show", job.unit, "-p", "ActiveState", "-p", "MemoryCurrent", "-p", "MemoryMax"], { on: job.machine ?? null, timeout: 6000 });
     const out = {};
     for (const line of strip(r.stdout).split("\n")) {
       const i = line.indexOf("=");
@@ -201,6 +274,12 @@ async function agentTail(address) {
 
 const urgency = { blocked: 4, done: 3, working: 2, idle: 1 };
 
+// A remote terminal's address is "machine/address" (this computer's has no prefix).
+const machineOf = (address) => {
+  const slash = String(address).indexOf("/");
+  return slash > 0 ? String(address).slice(0, slash) : null;
+};
+
 export default class Runs extends View {
   init(_props, cx) {
     this.inOverlay = Boolean(props()?.overlay);
@@ -208,6 +287,7 @@ export default class Runs extends View {
     this.size = null;
     this.jobs = [];
     this.agentLines = new Map();
+    this.problems = [];
     this.loading = true;
     this.sel = 0;
     this.busy = false;
@@ -270,7 +350,9 @@ export default class Runs extends View {
 
   async refresh(cx) {
     if (checking()) return;
-    const jobs = await this.readAll(await discover(this.config));
+    const found = await discover(this.config);
+    this.problems = found.problems;
+    const jobs = await this.readAll(found.jobs);
     // Something picked up by name alone has to say how far it is to earn a row.
     this.jobs = jobs.filter((job) => job.auto !== true || job.progressed || job.finished || job.errors);
     this.loading = false;
@@ -318,7 +400,7 @@ export default class Runs extends View {
       .sort((a, b) => (urgency[b.status] ?? 0) - (urgency[a.status] ?? 0) || b.seq - a.seq)
       .map((a) => {
         const lines = this.agentLines.get(a.address) ?? [];
-        return { ...a, lines, line: lines.length ? lines[lines.length - 1] : null };
+        return { ...a, machine: machineOf(a.address), lines, line: lines.length ? lines[lines.length - 1] : null };
       });
   }
 
@@ -439,6 +521,7 @@ export default class Runs extends View {
     const pct = job.finished ? 100 : job.pct;
     const tone = this.tone(t, job);
     const meta = [];
+    if (job.machine) meta.push(job.machine);
     if (job.done != null && job.total) meta.push(`${job.done}/${job.total}`);
     if (job.eta != null && !job.finished) meta.push(`~${fmtDur(job.eta)} left`);
     if (job.perRun != null && !job.finished) meta.push(fmtRate(job.perRun));
@@ -477,7 +560,8 @@ export default class Runs extends View {
       .on_click((_e, cx) => this.select(i, cx))
       .child(div().size(15).flex_none().when(Boolean(a.program?.icon), (el) => el.child(
         a.program.tint ? svg(a.program.icon).size(15).text_color(t.muted) : image(a.program.icon).size(15))))
-      .child(div().flex_none().max_w(190).truncate().text_color(t.foreground).child(`${a.program?.name ?? "agent"} · ${a.space_name}/${a.tab_index}`))
+      .child(div().flex_none().max_w(230).truncate().text_color(t.foreground)
+        .child(`${a.program?.name ?? "agent"} · ${a.machine ? `${a.machine}/` : ""}${a.space_name}/${a.tab_index}`))
       .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(line ?? a.status))
       .when(Boolean(since), (el) => el.child(div().flex_none().text_size(11.5).text_color(t.muted).child(since)))
       .child(h_flex().w(14).flex_none().justify_center().child(
@@ -498,7 +582,8 @@ export default class Runs extends View {
       return v_flex().size_full().min_h(0).gap(6)
         .child(h_flex().gap(8).items_center()
           .child(icon)
-          .child(div().text_color(t.foreground).font_medium().child(`${a.program?.name ?? "agent"} · ${a.space_name} / ${a.tab_name}`))
+          .child(div().text_color(t.foreground).font_medium()
+            .child(`${a.program?.name ?? "agent"} · ${a.machine ? `${a.machine} / ` : ""}${a.space_name} / ${a.tab_name}`))
           .child(div().flex_1())
           .child(div().text_size(11.5).text_color(t[a.status] ?? t.dim).child(a.status)))
         .child(div().text_size(11.5).text_color(t.dim).child("Enter: jump to its pane"))
@@ -513,7 +598,8 @@ export default class Runs extends View {
           .child(div().flex_none().text_color(t.foreground).font_medium().child(job.label))
           .when(job.finished, (el) => el.child(div().text_size(11).text_color(t.done).child("finished")))
           .when(job.stalled, (el) => el.child(div().text_size(11).text_color(t.ansi3).child(`quiet ${fmtAge(job.ageMs)}`))))
-        .child(div().w_full().min_w(0).truncate().text_size(10.5).text_color(t.dim).child(job.log)))
+        .child(div().w_full().min_w(0).truncate().text_size(10.5).text_color(t.dim)
+          .child(job.machine ? `${job.machine}:${job.log}` : job.log)))
       .child(div().text_size(11.5).text_color(t.dim).child(
         job.exists === false ? "The log does not exist yet." : "Enter: follow it in a tab"))
       .child(div().flex_1().min_h(0).overflow_y_scrollbar().track_scroll(scroll)
@@ -571,9 +657,11 @@ export default class Runs extends View {
             .when(!this.jobs.length, (el) => el.child(div().p(10).text_size(12).text_color(t.dim)
               .child(this.loading
                 ? "Looking for systemd user units and log files being written…"
-                : this.entries().some((row) => row.kind === "agent")
-                  ? "No runs right now. Agents are below."
-                  : "Nothing running. Any systemd user unit or log file being written shows up here on its own.")))
+                : this.problems.length > 0
+                  ? `Could not read ${this.problems.map((p) => p.machine ?? "this computer").join(", ")}: ${this.problems[0].message}`
+                  : this.entries().some((row) => row.kind === "agent")
+                    ? "No runs right now. Agents are below."
+                    : "Nothing running. Any systemd user unit or log file being written shows up here on its own.")))
             .children(rows.map((row, i) => {
               if (row.kind === "head") {
                 return h_flex().flex_none().mt(6).mb(2).px(10).gap(8).items_center()
@@ -591,6 +679,8 @@ export default class Runs extends View {
         h_flex().flex_none().h(26).px(14).gap(12).items_center().border_t(1).border_color(t.border)
           .when(Boolean(this.jobs.length), (el) => el.child(div().text_size(11).text_color(t.dim)
             .child(`${this.jobs.length} run${this.jobs.length === 1 ? "" : "s"} · ${this.config.scan?.length ?? 0} folders`)))
+          .when(this.problems.length > 0, (el) => el.child(div().text_size(11).text_color(t.ansi3).truncate()
+            .child(`could not read ${this.problems.map((p) => p.machine ?? "this computer").join(", ")}`)))
           .child(h_flex().id("runs-add-folder").gap(4).items_center().rounded(5).px(5).cursor_pointer()
             .hover((s) => s.bg(t.hover).text_color(t.foreground)).text_color(t.muted).text_size(11)
             .on_click((_e, cx) => this.addFolder(cx))

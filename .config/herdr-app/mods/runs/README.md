@@ -19,13 +19,25 @@ one runner.
 
 ## Where runs come from (nothing to configure)
 
+Every machine the window can reach (`machines()`) is asked on its own side, so a
+run on a server shows in the console of a laptop that has that server as a
+machine, and vice versa. Each row carries the machine it lives on when it is not
+this computer, and `~` in `runs.json` means that machine's home.
+
+On each machine:
+
 1. **Running systemd user units.** Each one's working directory and its
    `>> some.log` redirect give the log to watch.
-2. **Log files being written.** Folders of the units above and folder of every
-   local space are searched (depth 4, `*.log` touched in the last 4 hours,
-   skipping `node_modules`, `.git`, `.venv`, …).
+2. **Log files being written.** Folders of the units above, the folders of that
+   machine's spaces, and the configured scan folders are searched (depth 4,
+   `*.log` touched in the last 4 hours, skipping `node_modules`, `.git`,
+   `.venv`, …).
 3. **`runs.json`**, if you want to name a run, pin a total, or watch a log
    outside those folders.
+
+Agents come from `agents()` whatever their machine, and their screens are read
+with their `machine/address`, so remote agents get their last lines too. An
+unreachable machine is named in the footer instead of disappearing silently.
 
 A discovered run has to show progress to get a row, so a unit that merely logs
 (herdr-core, a watcher) stays out. A run you list in `runs.json` always shows,
@@ -67,8 +79,13 @@ notification and plays the done sound.
 }
 ```
 
-Every field is optional. `scan` folders are added from the console's `+ folder`
-button. `notify: false` keeps the console quiet when a run ends.
+Every field is optional. `notify: false` keeps the console quiet when a run ends.
+
+A `scan` entry is either a plain path (tried on every machine, so one entry works
+from a laptop and from the server) or `{ "folder": "/x/y", "machine": "lucrecia" }`
+to pin it to one. A `jobs` entry takes the same optional `machine`. The console's
+`+ folder` button picks a folder on the machine running the window and adds it as
+a plain path.
 
 ## Notes
 
