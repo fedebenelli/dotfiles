@@ -71,6 +71,12 @@ regular file first.
 (the old scheme). Run `install.sh` or `migrate.sh` first, or `repair.sh` if a
 previous `--force` run already damaged files.
 
+One exception to per-file linking: `~/.config/herdr-app/mods` is linked as a
+whole directory. herdr loads mods through QuickJS, which canonicalizes imports;
+with per-file links, `import "./data.js"` resolves into the repo (outside the
+mod's application directory) and herdr rejects it. Mods are code, so the whole
+tree is linked; herdr's runtime state stays per-file.
+
 The repository itself lives at `~/.config/dotfiles`, so it is not linked.
 
 ## Bootstrap layout
@@ -128,6 +134,10 @@ These are machine- or taste-specific and documented instead of automated:
   self-linked files through a whole-directory symlink. Run
   `./bootstrap/repair.sh`; it restores the `.bak` (or git) copy first, then
   migrates and links. `link.sh` now refuses to run in that state.
+- **herdr mod fails with `resolves outside the application directory`**: re-run
+  the linker; it replaces the per-file mod tree with one directory link. If it
+  refuses, an untracked file is inside `~/.config/herdr-app/mods`; move it into
+  the repo, or re-run with `--force` (the old tree is kept as `mods.bak.*`).
 - **Check what would happen**: `./bootstrap/install.sh --dry-run`.
 
 ## License
