@@ -24,18 +24,6 @@ parse_args() {
   done
 }
 
-# herdr loads mods through QuickJS, which canonicalizes module paths. With a
-# per-file symlink, `import "./data.js"` resolves into the repo, outside the
-# mod's application directory, and herdr rejects it with "resolves outside the
-# application directory". Mods are code, so link the whole tree instead; herdr's
-# runtime state (settings, layouts, runs.json, ...) stays per-file.
-is_herdr_mods_path() {
-  case "$1" in
-    .config/herdr-app/mods/*) return 0 ;;
-    *) return 1 ;;
-  esac
-}
-
 # mods_dir_is_linker_output DIR: true when DIR only contains links into the repo
 # (plus herdr's generated gpui-kit.d.ts), i.e. it is safe to replace with one
 # directory symlink.

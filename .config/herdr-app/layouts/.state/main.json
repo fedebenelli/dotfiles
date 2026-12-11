@@ -1,13 +1,27 @@
 {
   "nodes": {
+    "agents": {
+      "size": {
+        "weight": 1.5368972
+      }
+    },
     "panel-body": {
       "active": "changes"
     },
     "sidebar": {
       "size": {
-        "px": 250.0
+        "px": 374.0
+      }
+    },
+    "spaces": {
+      "size": {
+        "weight": 0.46310273
       }
     }
+  },
+  "theme": {
+    "light": "paper",
+    "dark": "matrix"
   },
   "file": {
     "id": "root",

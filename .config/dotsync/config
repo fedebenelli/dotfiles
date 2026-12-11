@@ -1,0 +1,23 @@
+# dotsync settings. Sourced by bash: KEY=value, no spaces around "=".
+# The check interval lives in ~/.config/systemd/user/dotsync.timer.
+
+# Give up on `git fetch` after this many seconds [s].
+FETCH_TIMEOUT_S=30
+
+# Mark the remote state as unknown ("?") when the last successful fetch is
+# older than this [s]. Keep it above the timer interval.
+STALE_AFTER_S=7200
+
+# 1: send desktop notifications from `dotsync check`; 0: bar/CLI only.
+NOTIFY=1
+
+# Problem kinds that trigger a notification when they appear:
+#   dirty   uncommitted changes      ahead   commits to push
+#   behind  commits to pull          links   dotfiles not linked into $HOME
+#   stale   no successful fetch for STALE_AFTER_S (a single failed fetch
+#           only shows "?" in the bar)
+NOTIFY_ON="dirty ahead behind links stale"
+
+# Longest automatic commit subject for `dotsync commit` [characters]; longer
+# lists of changed apps are cut with "...".
+COMMIT_SUBJECT_MAX=72

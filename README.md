@@ -29,7 +29,7 @@ package installed on the reference machine.
 | `--base` | **Default.** Minimal plus the applications the configs launch. |
 | `--full` | Every explicitly installed package from the reference machine. |
 | `--no-packages` | Only link dotfiles; do not install packages. |
-| `--no-post` | Skip MPD directories, Syncthing service, default browser. |
+| `--no-post` | Skip MPD directories, Syncthing service, dotsync timer, default browser. |
 | `--system` | Also apply system tweaks (blacklist the PC speaker). |
 | `--upgrade` | Run a full `pacman -Syu` before installing packages. |
 | `--force` | Back up conflicting files instead of skipping them. |
@@ -44,6 +44,51 @@ starts with `startx` from `~/.xinitrc`.
 - Arch Linux (package installation is `pacman`/`yay` based).
 - `git`, `sudo`, network access.
 - For AUR packages the bootstrap builds `yay-bin` automatically.
+
+## Keeping machines in sync
+
+`dotsync` (in `~/.local/scripts`) says when this repository needs a commit,
+push or pull, so edits made on one machine reach the other:
+
+```sh
+dotsync                  # full report with the command to run for each issue
+dotsync status --short   # one line for a bar: "●2 ↑1 ↓3 !1 ?", empty if clean
+dotsync check            # fetch now; desktop notification if something new
+dotsync pull             # fast-forward, then relink if files were added
+dotsync push
+dotsync commit -p        # commit all tracked edits in one go, then push
+dotsync commit -a        # same, including new (untracked) files
+```
+
+| Mark | Meaning | Fix |
+|---|---|---|
+| `●N` | uncommitted changes | `dotsync commit` |
+| `↑N` | commits not pushed | `dotsync push` |
+| `↓N` | commits to pull | `dotsync pull` |
+| `!N` | dotfiles not linked, or links replaced by regular files | see `dotsync` |
+| `?` | last fetch failed or is older than `STALE_AFTER_S` | `dotsync check` |
+
+It never commits, pushes or merges by itself. `dotsync commit` lists the
+files and asks before committing; without `-m` the subject is
+`Update from <host>: <apps>`.
+
+- **Timer:** the bootstrap enables `dotsync.timer` (systemd user unit), which
+  runs `dotsync check` 2 min after login and every 15 min. The fetch never
+  prompts: it needs a loaded SSH key (agent) and gives up after
+  `FETCH_TIMEOUT_S`. Follow it with `journalctl --user -u dotsync`; change the
+  interval in `~/.config/systemd/user/dotsync.timer`, then
+  `systemctl --user daemon-reload`.
+- **Bar:** `~/.config/awesome/dotsync-widget.lua` shows the short line in the
+  wibar every 60 s from local git state only. Left click opens a terminal with
+  the report; middle click runs `dotsync commit --push` in a terminal; right
+  click fetches now.
+- **Settings:** `~/.config/dotsync/config` (timeouts, which problems notify).
+- **Tests:** `bootstrap/tests/dotsync.test.sh` builds a throwaway remote with
+  two clones and checks every state.
+
+A notification fires when a *kind* of problem appears (e.g. first uncommitted
+change, first commit to pull), not on every count change. State lives in
+`~/.local/state/dotsync/`.
 
 ## How linking works
 
@@ -90,7 +135,8 @@ bootstrap/
 ├── repair.sh      recover self-links left by an old --force run
 ├── migrate.sh     one-time conversion from the old directory-symlink scheme
 ├── vendor.sh      pinned third-party trees (awesome-wm-widgets)
-├── post.sh        user-scoped post-install steps
+├── post.sh        user-scoped post-install steps (enables dotsync.timer)
+├── tests/         fixture tests (dotsync)
 └── pkgs/          package manifests (minimal / base / full)
 ```
 

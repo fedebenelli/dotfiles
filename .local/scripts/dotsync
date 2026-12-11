@@ -1,0 +1,408 @@
+#!/usr/bin/env bash
+# dotsync: tell when the dotfiles repository needs a commit, push or pull.
+#
+# Usage: dotsync [command] [options]
+#
+# Commands:
+#   status [--short]  report the sync state (default). Never touches the
+#                     network: ahead/behind are relative to the last fetch.
+#                     --short prints one line for a status bar, empty when
+#                     everything is clean and in sync.
+#   check             fetch, then notify (notify-send) when the state changed.
+#                     Run by the dotsync.timer systemd user unit.
+#   pull              fast-forward from the remote, then relink if tracked
+#                     files were added, removed or renamed.
+#   push              push local commits.
+#   commit [options]  commit every pending change in one go. Shows the files
+#                     and asks first. Already staged files are included.
+#                     Relinks when files were added, removed or renamed.
+#       -a, --all       also add untracked files (default: tracked only)
+#       -m, --message   commit subject (default: "Update from <host>: <apps>")
+#       -p, --push      push after committing
+#       -n, --dry-run   only show what would be committed
+#       -y, --yes       do not ask
+#   root              print the repository path.
+#   -h, --help        show this help.
+#
+# Short format: ●N uncommitted files, ↑N commits to push, ↓N commits to pull,
+#               !N dotfiles not linked into $HOME, ? last fetch failed or old.
+#
+# Examples:
+#   dotsync                  # full report with suggested commands
+#   dotsync status --short   # "●2 ↓1" (what the awesome widget shows)
+#   dotsync check            # fetch now and notify if something changed
+#   dotsync pull && dotsync  # bring this machine up to date
+#   dotsync commit -p        # commit tracked edits, then push
+#   dotsync commit -a -m "kitty: new font"
+#
+# Settings: ~/.config/dotsync/config (see that file). Environment overrides,
+# mainly for tests: DOTSYNC_REPO, DOTSYNC_CONFIG, XDG_STATE_HOME.
+
+SELF="$(readlink -f -- "${BASH_SOURCE[0]}")"
+SCRIPT_REPO="$(cd -- "$(dirname -- "$SELF")/../.." && pwd)"
+source "$SCRIPT_REPO/bootstrap/lib.sh"
+
+REPO_DIR="${DOTSYNC_REPO:-$REPO_DIR}"
+CONFIG="${DOTSYNC_CONFIG:-$HOME/.config/dotsync/config}"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/dotsync"
+
+# Defaults; the config file overrides them.
+FETCH_TIMEOUT_S=30
+STALE_AFTER_S=7200
+NOTIFY=1
+NOTIFY_ON="dirty ahead behind links stale"
+COMMIT_SUBJECT_MAX=72
+# shellcheck source=/dev/null
+[[ -f "$CONFIG" ]] && source "$CONFIG"
+
+usage() {
+  sed -n '2,39p' "$SELF" | sed 's/^# \{0,1\}//'
+  exit 0
+}
+
+# --no-optional-locks: the bar runs `git status` every minute; it must not
+# take .git/index.lock and make a concurrent `git commit` fail.
+g() { git --no-optional-locks -C "$REPO_DIR" "$@"; }
+
+# State, filled by collect().
+# STALE: remote state unknown (last fetch failed, or is old). OLD: the last
+# successful fetch is older than STALE_AFTER_S; only OLD notifies, so a
+# single failed fetch (no network yet, suspend, roaming) stays quiet.
+BRANCH='' UPSTREAM='' DIRTY=0 AHEAD=0 BEHIND=0 STALE=0 OLD=0
+FETCH_AGE_S='' FETCH_ERROR=''
+MISSING=() REPLACED=()
+
+# collect_links: tracked dotfiles whose $HOME path is not the expected link.
+#   MISSING   no link, or a link pointing elsewhere: `link.sh` fixes it.
+#   REPLACED  a regular file (an app rewrote the link): may hold edits that
+#             git cannot see.
+# One `find` call over all paths keeps this fast enough for a status bar.
+collect_links() {
+  local -a rels=() paths=()
+  local rel path type target
+  local -A found_type=() found_target=()
+
+  while IFS= read -r -d '' rel; do
+    is_managed_path "$rel" || continue
+    is_herdr_mods_path "$rel" && continue
+    rels+=("$rel")
+  done < <(g ls-files -z)
+  [[ -d "$REPO_DIR/$HERDR_MODS_REL" ]] && rels+=("$HERDR_MODS_REL")
+
+  ((${#rels[@]} > 0)) || return 0
+  for rel in "${rels[@]}"; do paths+=("$HOME/$rel"); done
+  while IFS=$'\t' read -r -d '' path type target; do
+    found_type["$path"]="$type"
+    found_target["$path"]="$target"
+  done < <(find "${paths[@]}" -maxdepth 0 -printf '%p\t%y\t%l\0' \
+             2>/dev/null || true)
+
+  for rel in "${rels[@]}"; do
+    path="$HOME/$rel"
+    type="${found_type[$path]:-}"
+    if [[ "$type" == "l" ]]; then
+      [[ "${found_target[$path]}" == "$REPO_DIR/$rel" ]] && continue
+      MISSING+=("$rel")
+    elif [[ -z "$type" ]]; then
+      MISSING+=("$rel")
+    else
+      REPLACED+=("$rel")
+    fi
+  done
+  return 0
+}
+
+collect() {
+  BRANCH="$(g rev-parse --abbrev-ref HEAD)"
+  DIRTY="$(g status --porcelain | wc -l)"
+  if UPSTREAM="$(g rev-parse --abbrev-ref '@{u}' 2>/dev/null)"; then
+    read -r AHEAD BEHIND < <(g rev-list --left-right --count 'HEAD...@{u}')
+  else
+    UPSTREAM=''
+  fi
+
+  local last now
+  now="$(date +%s)"
+  last="$(cat "$STATE_DIR/last_fetch" 2>/dev/null || true)"
+  FETCH_ERROR="$(cat "$STATE_DIR/fetch_error" 2>/dev/null || true)"
+  if [[ -n "$last" ]]; then
+    FETCH_AGE_S=$((now - last))
+    ((FETCH_AGE_S > STALE_AFTER_S)) && STALE=1 && OLD=1
+  else
+    STALE=1 OLD=1
+  fi
+  [[ -n "$FETCH_ERROR" ]] && STALE=1
+
+  collect_links
+  return 0
+}
+
+short_line() {
+  local -a out=()
+  local links=$(( ${#MISSING[@]} + ${#REPLACED[@]} ))
+  ((DIRTY > 0)) && out+=("●$DIRTY")
+  ((AHEAD > 0)) && out+=("↑$AHEAD")
+  ((BEHIND > 0)) && out+=("↓$BEHIND")
+  ((links > 0)) && out+=("!$links")
+  ((STALE)) && out+=("?")
+  printf '%s\n' "${out[*]}"
+}
+
+human_age() {
+  local s="$1"
+  if ((s < 120)); then printf '%d s' "$s"
+  elif ((s < 7200)); then printf '%d min' $((s / 60))
+  elif ((s < 172800)); then printf '%d h' $((s / 3600))
+  else printf '%d days' $((s / 86400))
+  fi
+}
+
+report() {
+  local q rel
+  q="$(printf '%q' "$REPO_DIR")"
+  printf '%sdotfiles%s %s (%s -> %s)\n' "$C_BOLD" "$C_RESET" "$REPO_DIR" \
+    "$BRANCH" "${UPSTREAM:-no upstream}"
+
+  if [[ -n "$FETCH_ERROR" ]]; then
+    warn "last fetch failed: $FETCH_ERROR"
+    info "remote state unknown; check the network/SSH key, then: dotsync check"
+  elif [[ -z "$FETCH_AGE_S" ]]; then
+    warn "never fetched by dotsync; run: dotsync check"
+  elif ((STALE)); then
+    warn "last fetch $(human_age "$FETCH_AGE_S") ago; run: dotsync check"
+  else
+    info "last fetch $(human_age "$FETCH_AGE_S") ago"
+  fi
+
+  if ((DIRTY > 0)); then
+    warn "$DIRTY uncommitted change(s): dotsync commit (-a for new files)"
+  fi
+  if ((AHEAD > 0 && BEHIND > 0)); then
+    warn "diverged: $AHEAD local, $BEHIND remote commit(s)"
+    info "integrate with: git -C $q pull --rebase && dotsync push"
+  elif ((AHEAD > 0)); then
+    warn "$AHEAD commit(s) to push: dotsync push"
+  elif ((BEHIND > 0)); then
+    warn "$BEHIND commit(s) to pull: dotsync pull"
+  fi
+  if ((${#MISSING[@]} > 0)); then
+    warn "${#MISSING[@]} dotfile(s) not linked into \$HOME:"
+    printf '      %s\n' "${MISSING[@]:0:10}" >&2
+    ((${#MISSING[@]} > 10)) && info "... and $((${#MISSING[@]} - 10)) more"
+    info "fix with: $q/bootstrap/link.sh"
+  fi
+  if ((${#REPLACED[@]} > 0)); then
+    warn "${#REPLACED[@]} dotfile(s) replaced by a regular file" \
+      "(edits there are invisible to git):"
+    for rel in "${REPLACED[@]}"; do
+      if cmp -s -- "$HOME/$rel" "$REPO_DIR/$rel"; then
+        printf '      %s (same content)\n' "$rel" >&2
+      else
+        printf '      %s (differs: diff %q %q)\n' "$rel" \
+          "$HOME/$rel" "$REPO_DIR/$rel" >&2
+      fi
+    done
+    info "copy wanted edits into the repo, then: $q/bootstrap/link.sh --force"
+  fi
+
+  if [[ -z "$(short_line)" ]]; then
+    ok "clean and in sync"
+  fi
+}
+
+notify_body() {
+  local links=$(( ${#MISSING[@]} + ${#REPLACED[@]} ))
+  ((DIRTY > 0)) && printf '%s uncommitted change(s)\n' "$DIRTY"
+  if ((AHEAD > 0 && BEHIND > 0)); then
+    printf 'diverged: %s to push, %s to pull\n' "$AHEAD" "$BEHIND"
+  else
+    ((AHEAD > 0)) && printf '%s commit(s) to push\n' "$AHEAD"
+    ((BEHIND > 0)) && printf '%s commit(s) to pull\n' "$BEHIND"
+  fi
+  ((links > 0)) && printf '%s dotfile link(s) broken\n' "$links"
+  ((STALE)) && printf 'remote not reachable recently\n'
+  printf 'run: dotsync\n'
+  return 0
+}
+
+# problem_kinds: the kinds of problem present, one word each. Notifications
+# fire when a kind appears, not when a count changes, so editing files does
+# not re-notify every interval.
+problem_kinds() {
+  local -a k=()
+  ((DIRTY > 0)) && k+=(dirty)
+  ((AHEAD > 0)) && k+=(ahead)
+  ((BEHIND > 0)) && k+=(behind)
+  (( ${#MISSING[@]} + ${#REPLACED[@]} > 0 )) && k+=(links)
+  ((OLD)) && k+=(stale)
+  printf '%s\n' "${k[*]}"
+}
+
+fetch() {
+  mkdir -p -- "$STATE_DIR"
+  local err
+  # Timers have no TTY: never prompt for credentials, never hang.
+  if err="$(GIT_TERMINAL_PROMPT=0 \
+      GIT_SSH_COMMAND='ssh -o BatchMode=yes -o ConnectTimeout=10' \
+      timeout "$FETCH_TIMEOUT_S" git -C "$REPO_DIR" fetch --quiet 2>&1)"; then
+    date +%s >"$STATE_DIR/last_fetch"
+    rm -f -- "$STATE_DIR/fetch_error"
+  else
+    err="${err:-timed out after ${FETCH_TIMEOUT_S} s}"
+    printf '%s\n' "$err" | tail -n 1 >"$STATE_DIR/fetch_error"
+  fi
+}
+
+cmd_status() {
+  local short=0
+  case "${1:-}" in
+    --short) short=1 ;;
+    '') ;;
+    *) die "unknown status option: $1 (try --help)" ;;
+  esac
+  collect
+  if ((short)); then short_line; else report; fi
+}
+
+cmd_check() {
+  fetch
+  collect
+  local kinds last kind new=0 urgency=normal
+  kinds="$(problem_kinds)"
+  last="$(cat "$STATE_DIR/notified" 2>/dev/null || true)"
+  printf '%s\n' "$kinds" >"$STATE_DIR/notified"
+  for kind in $kinds; do
+    [[ " $NOTIFY_ON " == *" $kind "* ]] || continue
+    [[ " $last " == *" $kind "* ]] || new=1
+  done
+  ((new)) || return 0
+  [[ "$NOTIFY" == "1" ]] || return 0
+  command -v notify-send >/dev/null || return 0
+  ((AHEAD > 0 && BEHIND > 0)) && urgency=critical
+  notify-send --app-name=dotsync --urgency="$urgency" \
+    "Dotfiles out of sync: $(short_line)" "$(notify_body)" || true
+}
+
+cmd_pull() {
+  local before after
+  before="$(g rev-parse HEAD)"
+  g pull --ff-only || die "pull is not a fast-forward; see: dotsync status"
+  after="$(g rev-parse HEAD)"
+  date +%s >"$STATE_DIR/last_fetch" 2>/dev/null || true
+  rm -f -- "$STATE_DIR/fetch_error"
+  if [[ "$before" != "$after" ]] && [[ -n "$(g diff --name-only \
+      --diff-filter=ADR "$before" "$after")" ]]; then
+    log "tracked files were added, removed or renamed: relinking"
+    bash "$REPO_DIR/bootstrap/link.sh"
+  fi
+}
+
+cmd_push() {
+  g push
+  collect
+  ((DIRTY > 0)) && warn "$DIRTY uncommitted change(s) were not pushed"
+  return 0
+}
+
+# pending_files ALL: paths a batch commit would include, one per line:
+# staged, modified and deleted tracked files, plus untracked ones if ALL=1.
+pending_files() {
+  local all="$1" entry xy path
+  local -a untracked=(--untracked-files=no)
+  ((all)) && untracked=(--untracked-files=all)
+  while IFS= read -r -d '' entry; do
+    xy="${entry:0:2}" path="${entry:3}"
+    # Renames/copies carry the original path in the next field; skip it.
+    [[ "$xy" == [RC]* ]] && IFS= read -r -d '' _
+    printf '%s\n' "$path"
+  done < <(g status --porcelain=v1 -z "${untracked[@]}")
+}
+
+# commit_areas: "kitty, nvim, scripts" from changed paths on stdin.
+commit_areas() {
+  local path
+  while IFS= read -r path; do
+    case "$path" in
+      .config/*/*) path="${path#.config/}"; printf '%s\n' "${path%%/*}" ;;
+      .config/*) printf '%s\n' "${path#.config/}" ;;
+      .local/scripts/*) printf 'scripts\n' ;;
+      */*) printf '%s\n' "${path%%/*}" ;;
+      *) printf '%s\n' "$path" ;;
+    esac
+  done | sort -u | paste -sd, - | sed 's/,/, /g'
+}
+
+cmd_commit() {
+  local all=0 push=0 msg='' host areas
+  while [[ "$#" -gt 0 ]]; do
+    case "$1" in
+      -a|--all) all=1 ;;
+      -p|--push) push=1 ;;
+      -n|--dry-run) DRY_RUN=1 ;;
+      -y|--yes) ASSUME_YES=1 ;;
+      -m|--message)
+        [[ "$#" -ge 2 ]] || die "$1 needs a message"
+        msg="$2"; shift ;;
+      *) die "unknown commit option: $1 (try --help)" ;;
+    esac
+    shift
+  done
+
+  local -a files=()
+  mapfile -t files < <(pending_files "$all")
+  if ((${#files[@]} == 0)); then
+    ok "nothing to commit"
+    ((all)) || info "untracked files are left out; add them with --all"
+    ((push)) && cmd_push
+    return 0
+  fi
+
+  if [[ -z "$msg" ]]; then
+    host="$(uname -n)"
+    areas="$(printf '%s\n' "${files[@]}" | commit_areas)"
+    msg="Update from $host: $areas"
+    ((${#msg} > COMMIT_SUBJECT_MAX)) &&
+      msg="${msg:0:$((COMMIT_SUBJECT_MAX - 3))}..."
+  fi
+
+  log "${#files[@]} file(s) to commit:"
+  g status --short \
+    "$( ((all)) && echo --untracked-files=all || echo --untracked-files=no)"
+  info "message: $msg"
+  if [[ "$DRY_RUN" == "1" ]]; then
+    info "(dry-run) nothing committed"
+    return 0
+  fi
+  confirm "Commit these changes?" ||
+    die "not committed (pass --yes to skip asking)"
+
+  if ((all)); then g add -A; else g add -u; fi
+  g commit --quiet -m "$msg" -m "Batch commit by dotsync."
+  ok "committed $(g rev-parse --short HEAD): $msg"
+  if [[ -n "$(g diff --name-only --diff-filter=ADR HEAD~1 HEAD 2>/dev/null)" ]]
+  then
+    log "tracked files were added, removed or renamed: relinking"
+    bash "$REPO_DIR/bootstrap/link.sh"
+  fi
+  ((push)) && cmd_push
+  return 0
+}
+
+main() {
+  [[ -d "$REPO_DIR/.git" ]] || die "not a git checkout: $REPO_DIR"
+  mkdir -p -- "$STATE_DIR"
+  local cmd="${1:-status}"
+  [[ "$#" -gt 0 ]] && shift
+  case "$cmd" in
+    status) cmd_status "$@" ;;
+    check) cmd_check ;;
+    pull) cmd_pull ;;
+    push) cmd_push ;;
+    commit) cmd_commit "$@" ;;
+    root) printf '%s\n' "$REPO_DIR" ;;
+    -h|--help|help) usage ;;
+    *) die "unknown command: $cmd (try --help)" ;;
+  esac
+}
+
+main "$@"

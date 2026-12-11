@@ -147,6 +147,12 @@ local mytextclock = wibox.widget.textclock()
 local visitorclock = wibox.widget.textclock()
 local vclock = wibox.widget({ timezone = "Europe/Madrid", widget = wibox.widget.textclock })
 
+-- Dotfiles sync state (empty when clean); shared by every screen's wibar.
+-- Guarded: after a plain `git pull` the module may not be linked yet.
+local has_dotsync, dotsync_module = pcall(require, "dotsync-widget")
+local dotsync_widget = has_dotsync and dotsync_module({ terminal = terminal })
+	or wibox.widget.textbox("")
+
 local cw = calendar_widget({
 	theme = "nord",
 	placement = "top_right",
@@ -278,6 +284,7 @@ awful.screen.connect_for_each_screen(function(s)
 		s.mytasklist,
 		{ -- Right widgets
 			layout = wibox.layout.fixed.horizontal,
+			dotsync_widget,
 			wibox.widget.textbox(" | "),
 			require("battery-widget")({}),
 			wibox.widget.textbox(" | "),

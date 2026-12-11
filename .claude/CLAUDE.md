@@ -84,6 +84,9 @@ still goes to kb/.
 
 Design
 - Readable first. 80-column limit.
+- Avoid boilerplate code unless extremely necessary. Remember you are working
+  with a scientist that needs to understand both the code workflow and the
+  physics behind it.
 - Simplest design that works. Use a design pattern when there is a real
   axis of variation (several models, solvers, backends, input formats) and
   record why in kb/decisions/. No abstraction layers for one implementation.

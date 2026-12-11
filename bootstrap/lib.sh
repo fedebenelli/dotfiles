@@ -78,6 +78,20 @@ is_managed_path() {
   esac
 }
 
+# herdr loads mods through QuickJS, which canonicalizes module paths. With a
+# per-file symlink, `import "./data.js"` resolves into the repo, outside the
+# mod's application directory, and herdr rejects it with "resolves outside the
+# application directory". Mods are code, so link.sh links the whole tree
+# instead; herdr's runtime state (settings, layouts, runs.json, ...) stays
+# per-file.
+HERDR_MODS_REL=".config/herdr-app/mods"
+is_herdr_mods_path() {
+  case "$1" in
+    "$HERDR_MODS_REL"/*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 # restore_self_links: repair tracked files that became symlinks to themselves.
 #
 # This is what happens when an older link.sh --force ran while a whole-directory

@@ -1,0 +1,7 @@
+[Unit]
+Description=Check whether the dotfiles repository needs a commit, push or pull
+Documentation=file://%h/.config/dotfiles/README.md
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/scripts/dotsync check

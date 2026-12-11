@@ -38,6 +38,28 @@ setup_syncthing() {
   run systemctl --user enable --now syncthing.service
 }
 
+# setup_dotsync: periodic `dotsync check` (fetch + desktop notification).
+# Runs after link.sh, so the unit files are already linked into
+# ~/.config/systemd/user.
+setup_dotsync() {
+  if ! command -v systemctl >/dev/null 2>&1; then
+    warn "systemctl not found; dotsync checks only run by hand"
+    return 0
+  fi
+  if [[ -z "${XDG_RUNTIME_DIR:-}" || ! -d /run/systemd/system ]]; then
+    warn "no systemd user session here; run:" \
+      "systemctl --user enable --now dotsync.timer"
+    return 0
+  fi
+  if [[ ! -e "$HOME/.config/systemd/user/dotsync.timer" ]]; then
+    warn "dotsync.timer is not linked; run bootstrap/link.sh first"
+    return 0
+  fi
+  log "enabling the dotsync timer (dotfiles sync notifications)"
+  run systemctl --user daemon-reload
+  run systemctl --user enable --now dotsync.timer
+}
+
 setup_default_browser() {
   if ! command -v xdg-mime >/dev/null 2>&1; then
     return 0
@@ -65,6 +87,7 @@ main() {
   parse_args "$@"
   setup_mpd
   setup_syncthing
+  setup_dotsync
   setup_default_browser
   setup_system_tweaks
   ok "post-install done"
