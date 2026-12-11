@@ -61,6 +61,10 @@
 # App data that must never be linked into the repo
 /.config/opencode/
 
+.local/scripts/fix_aeo2de
+.local/scripts/from_template
+kb
+
 # Generic noise
 *.bak
 *.swp
