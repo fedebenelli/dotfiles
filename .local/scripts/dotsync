@@ -21,6 +21,9 @@
 #       -p, --push      push after committing
 #       -n, --dry-run   only show what would be committed
 #       -y, --yes       do not ask
+#   tui               interactive terminal UI: inspect the state and run the
+#                     right action (fetch, pull/rebase, push, commit, relink,
+#                     resolve conflicts, continue/abort a paused rebase).
 #   root              print the repository path.
 #   -h, --help        show this help.
 #
@@ -34,6 +37,7 @@
 #   dotsync pull && dotsync  # bring this machine up to date
 #   dotsync commit -p        # commit tracked edits, then push
 #   dotsync commit -a -m "kitty: new font"
+#   dotsync tui              # interactive view/repair (also from the bar)
 #
 # Settings: ~/.config/dotsync/config (see that file). Environment overrides,
 # mainly for tests: DOTSYNC_REPO, DOTSYNC_CONFIG, XDG_STATE_HOME.
@@ -56,7 +60,7 @@ COMMIT_SUBJECT_MAX=72
 [[ -f "$CONFIG" ]] && source "$CONFIG"
 
 usage() {
-  sed -n '2,39p' "$SELF" | sed 's/^# \{0,1\}//'
+  awk 'NR > 1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "$SELF"
   exit 0
 }
 
@@ -388,6 +392,17 @@ cmd_commit() {
   return 0
 }
 
+cmd_tui() {
+  local tui
+  tui="$(dirname -- "$SELF")/dotsync-tui"
+  [[ -f "$tui" ]] ||
+    die "dotsync-tui not found next to dotsync (run bootstrap/link.sh)"
+  command -v python3 >/dev/null || die "python3 is required for the TUI"
+  DOTSYNC_REPO="$REPO_DIR" DOTSYNC_CONFIG="$CONFIG" \
+    DOTSYNC_STATE_DIR="$STATE_DIR" DOTSYNC_BIN="$SELF" \
+    exec python3 "$tui" "$@"
+}
+
 main() {
   [[ -d "$REPO_DIR/.git" ]] || die "not a git checkout: $REPO_DIR"
   mkdir -p -- "$STATE_DIR"
@@ -399,6 +414,7 @@ main() {
     pull) cmd_pull ;;
     push) cmd_push ;;
     commit) cmd_commit "$@" ;;
+    tui) cmd_tui "$@" ;;
     root) printf '%s\n' "$REPO_DIR" ;;
     -h|--help|help) usage ;;
     *) die "unknown command: $cmd (try --help)" ;;

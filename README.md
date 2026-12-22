@@ -58,7 +58,24 @@ dotsync pull             # fast-forward, then relink if files were added
 dotsync push
 dotsync commit -p        # commit all tracked edits in one go, then push
 dotsync commit -a        # same, including new (untracked) files
+dotsync tui              # interactive view/repair (also left click on the bar)
 ```
+
+`dotsync tui` is a context-aware terminal UI for the states below, including
+a diverged branch or a rebase left paused after a conflict was committed by
+hand. It shows the operation in progress, conflicts and changed files, and
+offers only the actions that apply: fetch, pull (fast-forward or
+`pull --rebase` when diverged), push, commit, relink, resolve conflicts in
+`$EDITOR`, stage resolved files, continue/abort the operation, and open a
+shell in the repository. Destructive actions ask first; it never acts on its
+own.
+
+For a diverged branch: press `i` to integrate with `pull --rebase`. If it
+stops on a conflict, press `e` to edit the conflicted files; on return,
+files without conflict markers are staged and the TUI offers to continue
+(or press `s` to stage manually, `r` to continue, `a` to abort). If you
+resolved and committed by hand, the UI shows the rebase still paused with
+no conflicts: press `r` (`Continue rebase`) to finish it.
 
 | Mark | Meaning | Fix |
 |---|---|---|
@@ -79,12 +96,14 @@ files and asks before committing; without `-m` the subject is
   interval in `~/.config/systemd/user/dotsync.timer`, then
   `systemctl --user daemon-reload`.
 - **Bar:** `~/.config/awesome/dotsync-widget.lua` shows the short line in the
-  wibar every 60 s from local git state only. Left click opens a terminal with
-  the report; middle click runs `dotsync commit --push` in a terminal; right
-  click fetches now.
+  wibar every 60 s from local git state only. Left click opens `dotsync tui`
+  in a terminal; middle click runs `dotsync commit --push` in a terminal;
+  right click fetches now.
 - **Settings:** `~/.config/dotsync/config` (timeouts, which problems notify).
 - **Tests:** `bootstrap/tests/dotsync.test.sh` builds a throwaway remote with
-  two clones and checks every state.
+  two clones and checks every state; `bootstrap/tests/dotsync-tui.test.py`
+  checks the TUI state dump and drives its actions (conflicts, paused rebase,
+  editor flow, relink) through a pty.
 
 A notification fires when a *kind* of problem appears (e.g. first uncommitted
 change, first commit to pull), not on every count change. State lives in

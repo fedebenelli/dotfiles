@@ -4,7 +4,7 @@
 -- repository is clean and in sync. It only reads local git state; fetching
 -- and notifications are done by the dotsync.timer systemd user unit.
 --
---   left click   terminal in the repository with the full report
+--   left click    open the dotsync TUI in the repository (report fallback)
 --   middle click terminal running `dotsync commit --push` (asks first)
 --   right click  fetch now (`dotsync check`) and refresh
 --
@@ -37,7 +37,8 @@ return function(args)
 			awful.spawn({
 				terminal, "-e", "sh", "-c",
 				'cd "$(' .. DOTSYNC .. ' root)" && ' .. DOTSYNC
-					.. ' && git status --short; exec "${SHELL:-sh}"',
+					.. ' tui || { ' .. DOTSYNC
+					.. '; printf "\\nEnter to close"; read _; }',
 			})
 		end),
 		awful.button({}, 2, function()

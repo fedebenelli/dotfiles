@@ -1,0 +1,1411 @@
+#!/usr/bin/env python3
+"""Interactive terminal UI for dotsync.
+
+Run with `dotsync tui`. Shows the same state as `dotsync status`, plus a git
+operation in progress (rebase, merge, ...), conflicted/changed files and
+context actions: fetch, pull/integrate, push, commit, relink, resolve
+conflicts, continue or abort. It never changes git state without an
+explicit action (destructive ones ask first).
+
+`dotsync-tui --dump` prints the collected state as JSON and exits; used by
+the tests and for debugging.
+"""
+from __future__ import annotations
+
+import argparse
+import curses
+import functools
+import json
+import locale
+import os
+import re
+import shlex
+import shutil
+import stat
+import subprocess
+import sys
+import textwrap
+import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Callable
+
+# Keep these in sync with bootstrap/lib.sh (is_managed_path/is_herdr_mods_path).
+HERDR_MODS = ".config/herdr-app/mods"
+MANAGED_FILES = {".bashrc", ".profile", ".xinitrc"}
+OP_CONTINUE = {
+    "rebase": ["rebase", "--continue"],
+    "merge": ["merge", "--continue"],
+    "cherry-pick": ["cherry-pick", "--continue"],
+    "revert": ["revert", "--continue"],
+    "am": ["am", "--continue"],
+}
+OP_ABORT = {
+    "rebase": ["rebase", "--abort"],
+    "merge": ["merge", "--abort"],
+    "cherry-pick": ["cherry-pick", "--abort"],
+    "revert": ["revert", "--abort"],
+    "am": ["am", "--abort"],
+    "bisect": ["bisect", "reset"],
+}
+
+
+@dataclass
+class State:
+    repo: str
+    branch: str | None
+    upstream: str | None
+    dirty: list[list[str]] = field(default_factory=list)
+    ahead: int = 0
+    behind: int = 0
+    missing: list[str] = field(default_factory=list)
+    replaced: list[str] = field(default_factory=list)
+    fetch_age_s: int | None = None
+    fetch_error: str = ""
+    stale: bool = False
+    operation: str | None = None
+    op_branch: str | None = None
+    op_step: list[int] | None = None
+    conflicts: list[str] = field(default_factory=list)
+    paused: bool = False
+
+
+def decode(data: bytes) -> str:
+    return data.decode("utf-8", "replace")
+
+
+def resolve_repo() -> Path:
+    env = os.environ.get("DOTSYNC_REPO")
+    if env:
+        return Path(env).resolve()
+    # .local/scripts/dotsync-tui -> repository root
+    return Path(__file__).resolve().parents[2]
+
+
+def config_path() -> Path:
+    return Path(
+        os.environ.get(
+            "DOTSYNC_CONFIG", Path.home() / ".config" / "dotsync" / "config"
+        )
+    )
+
+
+def load_config() -> dict[str, object]:
+    cfg: dict[str, object] = {"STALE_AFTER_S": 7200}
+    try:
+        text = config_path().read_text()
+    except OSError:
+        text = ""
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        cfg[key] = value
+    try:
+        cfg["STALE_AFTER_S"] = int(str(cfg["STALE_AFTER_S"]))
+    except ValueError:
+        cfg["STALE_AFTER_S"] = 7200
+    return cfg
+
+
+def state_dir() -> Path:
+    env = os.environ.get("DOTSYNC_STATE_DIR")
+    if env:
+        return Path(env)
+    base = os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state"))
+    return Path(base) / "dotsync"
+
+
+def dotsync_bin(repo: Path) -> str:
+    env = os.environ.get("DOTSYNC_BIN")
+    if env:
+        return env
+    return str(repo / ".local/scripts/dotsync")
+
+
+def git_read(repo: Path, *args: str, binary: bool = False) -> str | bytes:
+    cmd = ["git", "--no-optional-locks", "-C", str(repo), *args]
+    try:
+        proc = subprocess.run(
+            cmd, capture_output=True, stdin=subprocess.DEVNULL
+        )
+    except OSError:
+        return b"" if binary else ""
+    if proc.returncode != 0:
+        return b"" if binary else ""
+    return proc.stdout if binary else decode(proc.stdout)
+
+
+def read_text(path: Path) -> str:
+    try:
+        return path.read_text(errors="replace").strip()
+    except OSError:
+        return ""
+
+
+def read_int(path: Path) -> int | None:
+    text = read_text(path)
+    return int(text) if text.isdigit() else None
+
+
+def is_managed(rel: str) -> bool:
+    return (
+        rel in MANAGED_FILES
+        or rel.startswith(".config/")
+        or rel.startswith(".local/scripts/")
+    )
+
+
+def collect_links(repo: Path) -> tuple[list[str], list[str]]:
+    missing: list[str] = []
+    replaced: list[str] = []
+    home = Path(os.environ.get("HOME", str(Path.home())))
+
+    raw = git_read(repo, "ls-files", "-z", binary=True)
+    rels: list[str] = []
+    for item in raw.split(b"\0"):
+        if not item:
+            continue
+        rel = decode(item)
+        if not is_managed(rel) or rel.startswith(HERDR_MODS + "/"):
+            continue
+        rels.append(rel)
+    if (repo / HERDR_MODS).is_dir():
+        rels.append(HERDR_MODS)
+
+    for rel in rels:
+        dest = home / rel
+        expected = str(repo / rel)
+        try:
+            mode = os.lstat(dest).st_mode
+        except FileNotFoundError:
+            missing.append(rel)
+            continue
+        except OSError:
+            missing.append(rel)
+            continue
+        if stat.S_ISLNK(mode):
+            try:
+                if os.readlink(dest) == expected:
+                    continue
+            except OSError:
+                pass
+            missing.append(rel)
+        else:
+            replaced.append(rel)
+    return missing, replaced
+
+
+def collect_state(repo: Path | None = None) -> State:
+    repo = (repo or resolve_repo()).resolve()
+    if not (repo / ".git").exists():
+        raise RuntimeError(f"not a git checkout: {repo}")
+    cfg = load_config()
+
+    gd = str(git_read(repo, "rev-parse", "--git-dir")).strip()
+    git_dir = (Path(gd) if Path(gd).is_absolute() else repo / gd).resolve()
+
+    branch = (
+        str(git_read(repo, "symbolic-ref", "--short", "-q", "HEAD")).strip()
+        or None
+    )
+    if branch is None:
+        branch = None
+
+    op: str | None = None
+    op_branch: str | None = None
+    op_step: list[int] | None = None
+
+    rebase_merge = git_dir / "rebase-merge"
+    rebase_apply = git_dir / "rebase-apply"
+    if rebase_merge.is_dir():
+        op = "rebase"
+        head_name = read_text(rebase_merge / "head-name")
+        if head_name.startswith("refs/heads/"):
+            op_branch = head_name[len("refs/heads/") :]
+        if not op_branch:
+            op_branch = head_name or None
+        step = read_int(rebase_merge / "msgnum")
+        end = read_int(rebase_merge / "end")
+        if step and end:
+            op_step = [step, end]
+    elif rebase_apply.is_dir():
+        op = "am" if (rebase_apply / "applying").exists() else "rebase"
+        step = read_int(rebase_apply / "next")
+        last = read_int(rebase_apply / "last")
+        if step and last:
+            op_step = [step, last]
+        op_branch = read_text(rebase_apply / "head-name").removeprefix(
+            "refs/heads/"
+        ) or None
+    elif (git_dir / "MERGE_HEAD").exists():
+        op = "merge"
+    elif (git_dir / "CHERRY_PICK_HEAD").exists():
+        op = "cherry-pick"
+    elif (git_dir / "REVERT_HEAD").exists():
+        op = "revert"
+    elif (git_dir / "BISECT_LOG").exists():
+        op = "bisect"
+
+    if op in ("merge", "cherry-pick", "revert", "bisect"):
+        op_branch = branch
+
+    conflict_raw = git_read(
+        repo, "diff", "--name-only", "--diff-filter=U", "-z", binary=True
+    )
+    conflicts = [decode(p) for p in conflict_raw.split(b"\0") if p]
+
+    paused = False
+    if op == "rebase":
+        todo_text = read_text(rebase_merge / "git-rebase-todo")
+        if rebase_apply.is_dir():
+            todo_text = ""
+            # apply backend: no todo list, stopped at a patch.
+            paused = not conflicts
+        else:
+            pending = any(
+                line.strip() and not line.lstrip().startswith("#")
+                for line in todo_text.splitlines()
+            )
+            paused = not conflicts and not pending
+    elif op is not None:
+        paused = not conflicts
+
+    status_raw = git_read(
+        repo,
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=normal",
+        binary=True,
+    )
+    dirty: list[list[str]] = []
+    parts = status_raw.split(b"\0")
+    i = 0
+    while i < len(parts):
+        entry = parts[i]
+        i += 1
+        if not entry:
+            continue
+        text = decode(entry)
+        if len(text) < 3:
+            continue
+        xy, path = text[:2], text[3:]
+        if xy[0] in "RC" and i < len(parts):
+            i += 1
+        dirty.append([xy, path])
+
+    upstream: str | None = None
+    if branch:
+        upstream = str(
+            git_read(repo, "rev-parse", "--abbrev-ref", "@{u}")
+        ).strip() or None
+    elif op_branch:
+        upstream = str(
+            git_read(repo, "rev-parse", "--abbrev-ref", f"{op_branch}@{{u}}")
+        ).strip() or None
+
+    ahead = behind = 0
+    if op is None and branch and upstream:
+        counts = str(
+            git_read(repo, "rev-list", "--left-right", "--count", "HEAD...@{u}")
+        ).split()
+        if len(counts) == 2 and all(c.isdigit() for c in counts):
+            ahead, behind = int(counts[0]), int(counts[1])
+
+    missing, replaced = collect_links(repo)
+
+    st_dir = state_dir()
+    last_raw = read_text(st_dir / "last_fetch")
+    now = int(time.time())
+    age: int | None = None
+    if last_raw.isdigit():
+        age = max(0, now - int(last_raw))
+    fetch_err = read_text(st_dir / "fetch_error")
+    stale = (
+        age is None
+        or age > int(str(cfg["STALE_AFTER_S"]))
+        or bool(fetch_err)
+    )
+
+    return State(
+        repo=str(repo),
+        branch=branch,
+        upstream=upstream,
+        dirty=dirty,
+        ahead=ahead,
+        behind=behind,
+        missing=missing,
+        replaced=replaced,
+        fetch_age_s=age,
+        fetch_error=fetch_err,
+        stale=stale,
+        operation=op,
+        op_branch=op_branch,
+        op_step=op_step,
+        conflicts=conflicts,
+        paused=paused,
+    )
+
+
+def human_age(seconds: int) -> str:
+    if seconds < 120:
+        return f"{seconds} s"
+    if seconds < 7200:
+        return f"{seconds // 60} min"
+    if seconds < 172800:
+        return f"{seconds // 3600} h"
+    return f"{seconds // 86400} days"
+
+
+def has_conflict_markers(path: Path) -> bool:
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return False
+    if b"\0" in data:
+        return False
+    return any(
+        line.startswith((b"<<<<<<<", b">>>>>>>"))
+        for line in data.splitlines()
+    )
+
+
+def editor_command() -> list[str]:
+    for var in ("VISUAL", "EDITOR"):
+        value = os.environ.get(var)
+        if value:
+            try:
+                cmd = shlex.split(value)
+            except ValueError:
+                cmd = [value]
+            if cmd:
+                return cmd
+    for name in ("nvim", "vim", "vi", "nano"):
+        found = shutil.which(name)
+        if found:
+            return [found]
+    return []
+
+
+def editor_name() -> str:
+    cmd = editor_command()
+    return Path(cmd[0]).name if cmd else "$EDITOR"
+
+
+def command_output(proc: subprocess.CompletedProcess[str]) -> str:
+    out = (proc.stdout or "") + (proc.stderr or "")
+    text = out.strip()
+    if not text:
+        return f"(exit status {proc.returncode})"
+    return text
+
+
+def relink_problem(proc: subprocess.CompletedProcess[str], out: str) -> bool:
+    if proc.returncode != 0:
+        return True
+    # link.sh warnings that mean something was skipped or refused. Backing up
+    # replaced files (--force) also warns with [!], but that is expected.
+    markers = (
+        "[x]",
+        "refusing",
+        "skipping",
+        "tracked path missing",
+        "whole-directory symlinks",
+    )
+    return any(marker in out for marker in markers)
+
+
+@dataclass
+class Action:
+    key: str
+    label: str
+    func: Callable[[], None]
+    primary: bool = False
+    confirm: str | None = None
+
+
+class App:
+    def __init__(self, screen: curses.window, repo: Path) -> None:
+        self.screen = screen
+        self.repo = repo
+        self.ds_bin = dotsync_bin(repo)
+        self.state = collect_state(repo)
+        self.actions: list[Action] = []
+        self.selected = 0
+        self.running = True
+        self.notice: tuple[str, str] = ("", "info")
+        self.has_color = False
+        self._setup_curses()
+        self.reload()
+
+    def _setup_curses(self) -> None:
+        try:
+            curses.curs_set(0)
+        except curses.error:
+            pass
+        self.screen.keypad(True)
+        if curses.has_colors():
+            try:
+                curses.start_color()
+                curses.use_default_colors()
+                curses.init_pair(1, curses.COLOR_RED, -1)
+                curses.init_pair(2, curses.COLOR_GREEN, -1)
+                curses.init_pair(3, curses.COLOR_YELLOW, -1)
+                curses.init_pair(4, curses.COLOR_CYAN, -1)
+                curses.init_pair(5, curses.COLOR_BLUE, -1)
+                self.has_color = True
+            except curses.error:
+                self.has_color = False
+
+    def attr(self, name: str) -> int:
+        if not self.has_color:
+            return 0
+        pairs = {"red": 1, "green": 2, "yellow": 3, "cyan": 4, "blue": 5}
+        pair = pairs.get(name)
+        return curses.color_pair(pair) if pair else 0
+
+    def put(self, y: int, x: int, text: str, attr: int = 0) -> None:
+        try:
+            h, w = self.screen.getmaxyx()
+            if y < 0 or y >= h or x < 0 or x >= w:
+                return
+            self.screen.addnstr(y, x, text, max(0, w - x - 1), attr)
+        except curses.error:
+            pass
+
+    def reload(self) -> None:
+        self.state = collect_state(self.repo)
+        self.build_actions()
+
+    def build_actions(self) -> None:
+        s = self.state
+        acts: list[Action] = []
+
+        def add(
+            key: str,
+            label: str,
+            func: Callable[[], None],
+            primary: bool = False,
+            confirm: str | None = None,
+        ) -> None:
+            acts.append(Action(key, label, func, primary, confirm))
+
+        if s.operation:
+            if s.conflicts:
+                add(
+                    "e",
+                    f"Resolve {len(s.conflicts)} conflicted file(s) in "
+                    f"{editor_name()}",
+                    self.edit_conflicts,
+                    primary=True,
+                )
+                add(
+                    "s",
+                    f"Stage all {len(s.conflicts)} conflicted file(s)",
+                    self.stage_conflicts,
+                )
+            cont = OP_CONTINUE.get(s.operation)
+            if cont:
+                add(
+                    "r",
+                    f"Continue {s.operation}",
+                    self.continue_operation,
+                    primary=not s.conflicts,
+                )
+            abort = OP_ABORT.get(s.operation)
+            if abort:
+                label = (
+                    "Reset bisect"
+                    if s.operation == "bisect"
+                    else f"Abort {s.operation}"
+                )
+                add("a", label, self.abort_operation)
+        else:
+            if s.dirty:
+                tracked = [
+                    (xy, path) for xy, path in s.dirty if xy != "??"
+                ]
+                untracked = len(s.dirty) - len(tracked)
+                if tracked:
+                    add(
+                        "c",
+                        f"Commit {len(tracked)} tracked change(s)",
+                        functools.partial(self.commit, False),
+                        primary=True,
+                    )
+                if untracked:
+                    add(
+                        "A",
+                        f"Commit all incl. {untracked} untracked",
+                        functools.partial(self.commit, True),
+                        primary=not tracked,
+                    )
+            if s.behind > 0 and s.ahead > 0:
+                if not s.dirty:
+                    add(
+                        "i",
+                        f"Integrate remote (pull --rebase, {s.behind} behind)",
+                        self.integrate_rebase,
+                        primary=True,
+                    )
+            elif s.behind > 0:
+                add(
+                    "u",
+                    f"Pull {s.behind} remote commit(s) (fast-forward)",
+                    self.pull_ff,
+                    primary=not s.dirty,
+                )
+            if s.ahead > 0:
+                add(
+                    "p",
+                    f"Push {s.ahead} local commit(s)",
+                    self.push,
+                    primary=not s.dirty and s.behind == 0,
+                )
+            if s.missing:
+                add(
+                    "l",
+                    f"Relink {len(s.missing)} missing dotfile(s)",
+                    functools.partial(self.relink, False),
+                )
+            if s.replaced:
+                add(
+                    "L",
+                    f"Force relink {len(s.replaced)} replaced file(s)",
+                    functools.partial(self.relink, True),
+                )
+
+        add("f", "Fetch from remote", self.fetch)
+        add("v", "Show full report", self.show_report)
+        add("o", "Open shell in repository", self.open_shell)
+        add("q", "Quit", self.quit)
+        self.actions = acts
+        self.selected = next(
+            (i for i, a in enumerate(acts) if a.primary), 0
+        )
+
+    # -- modals ---------------------------------------------------------
+
+    def _wrap(self, text: str, width: int) -> list[str]:
+        lines: list[str] = []
+        for raw in text.splitlines() or [""]:
+            if not raw:
+                lines.append("")
+            else:
+                lines.extend(
+                    textwrap.wrap(
+                        raw,
+                        max(10, width),
+                        replace_whitespace=False,
+                        drop_whitespace=False,
+                    )
+                    or [""]
+                )
+        return lines
+
+    def _draw_modal(
+        self, title: str, lines: list[str], footer: str, scroll: int = 0
+    ) -> None:
+        self.screen.erase()
+        h, w = self.screen.getmaxyx()
+        self.put(0, 0, (" " + title).ljust(w), curses.A_REVERSE | curses.A_BOLD)
+        body_top = 1
+        body_bot = max(1, h - 2)
+        body_h = max(1, body_bot - body_top)
+        for idx, line in enumerate(lines[scroll : scroll + body_h]):
+            self.put(body_top + idx, 1, line, 0)
+        self.put(max(0, h - 2), 0, (" " + footer).ljust(w), curses.A_REVERSE)
+        self.screen.refresh()
+
+    def confirm(self, question: str, details: str = "") -> bool:
+        text = question + (("\n\n" + details) if details else "")
+        while True:
+            h, w = self.screen.getmaxyx()
+            lines = self._wrap(text, max(10, w - 4))
+            self._draw_modal(
+                "dotsync", lines, "[y] yes    [n/Esc] no"
+            )
+            ch = self.screen.getch()
+            if ch in (ord("y"), ord("Y")):
+                return True
+            if ch in (ord("n"), ord("N"), 27, ord("q"), ord("Q")):
+                return False
+            if ch in (10, 13, curses.KEY_ENTER):
+                return False
+            if ch == curses.KEY_RESIZE:
+                continue
+
+    def show_text(self, title: str, text: str) -> None:
+        h, w = self.screen.getmaxyx()
+        lines = self._wrap(text or "(no output)", max(10, w - 4))
+        scroll = 0
+        while True:
+            h, w = self.screen.getmaxyx()
+            body = max(1, h - 3)
+            scroll = max(0, min(scroll, max(0, len(lines) - body)))
+            last = min(len(lines), scroll + body)
+            footer = (
+                f"up/down/PgUp/PgDn scroll   q/Enter close   "
+                f"lines {scroll + 1}-{last}/{len(lines)}"
+            )
+            self._draw_modal(title, lines, footer, scroll)
+            ch = self.screen.getch()
+            if ch in (ord("q"), ord("Q"), 27, 10, 13, curses.KEY_ENTER):
+                break
+            if ch in (curses.KEY_UP, ord("k")):
+                scroll -= 1
+            elif ch in (curses.KEY_DOWN, ord("j")):
+                scroll += 1
+            elif ch == curses.KEY_PPAGE:
+                scroll -= body
+            elif ch in (curses.KEY_NPAGE, ord(" ")):
+                scroll += body
+            elif ch == ord("g"):
+                scroll = 0
+            elif ch == ord("G"):
+                scroll = len(lines)
+
+    # -- running commands ----------------------------------------------
+
+    def run_cmd(
+        self,
+        args: list[str],
+        env_extra: dict[str, str] | None = None,
+        cwd: Path | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        env = os.environ.copy()
+        env.setdefault("GIT_TERMINAL_PROMPT", "0")
+        env.setdefault(
+            "GIT_SSH_COMMAND",
+            "ssh -o BatchMode=yes -o ConnectTimeout=10",
+        )
+        if env_extra:
+            env.update(env_extra)
+        try:
+            return subprocess.run(
+                args,
+                cwd=str(cwd or self.repo),
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                errors="replace",
+            )
+        except OSError as exc:
+            return subprocess.CompletedProcess(
+                args, 1, "", str(exc)
+            )
+
+    def relink_cmd(
+        self, force: bool = False
+    ) -> subprocess.CompletedProcess[str]:
+        args = ["bash", str(self.repo / "bootstrap/link.sh")]
+        if force:
+            args.append("--force")
+        return self.run_cmd(args)
+
+    def relink_after_update(self, message: str) -> None:
+        proc = self.relink_cmd(False)
+        out = command_output(proc)
+        warnings = relink_problem(proc, out)
+        self.reload()
+        if warnings:
+            self.show_text("Relink after update", out)
+            self.notice = (message + " (relink warnings)", "warn")
+        else:
+            self.notice = (message + " and relinked dotfiles", "ok")
+
+    def _interactive(self, func: Callable[[], int]) -> int:
+        curses.def_prog_mode()
+        curses.endwin()
+        try:
+            return func()
+        finally:
+            curses.reset_prog_mode()
+            try:
+                self.screen.clearok(True)
+                self.screen.refresh()
+            except curses.error:
+                pass
+
+    # -- actions --------------------------------------------------------
+
+    def fetch(self) -> None:
+        proc = self.run_cmd([self.ds_bin, "check"])
+        self.reload()
+        if proc.returncode != 0:
+            self.show_text("Fetch failed", command_output(proc))
+            self.notice = ("Fetch failed", "err")
+        elif self.state.fetch_error:
+            self.show_text("Fetch failed", self.state.fetch_error)
+            self.notice = ("Fetch failed; see message", "err")
+        else:
+            self.notice = ("Fetched from remote", "ok")
+
+    def push(self) -> None:
+        proc = self.run_cmd([self.ds_bin, "push"])
+        self.reload()
+        if proc.returncode != 0:
+            self.show_text("Push failed", command_output(proc))
+            self.notice = ("Push failed", "err")
+        else:
+            self.notice = ("Pushed local commits", "ok")
+
+    def commit(self, all_files: bool) -> None:
+        s = self.state
+        if not s.dirty:
+            self.notice = ("Nothing to commit", "info")
+            return
+        files = [
+            item for item in s.dirty if all_files or item[0] != "??"
+        ]
+        if not files:
+            self.notice = ("Nothing tracked to commit (use --all)", "info")
+            return
+        details = "\n".join(f"{xy} {path}" for xy, path in files[:12])
+        if len(files) > 12:
+            details += f"\n... and {len(files) - 12} more"
+        scope = (
+            "including untracked files"
+            if all_files
+            else "tracked only"
+        )
+        if not self.confirm(
+            f"Commit {len(files)} change(s) ({scope}) with the "
+            "automatic message?",
+            details,
+        ):
+            return
+        args = [self.ds_bin, "commit", "-y"]
+        if all_files:
+            args.append("-a")
+        proc = self.run_cmd(args)
+        self.reload()
+        if proc.returncode != 0:
+            self.show_text("Commit failed", command_output(proc))
+            self.notice = ("Commit failed", "err")
+        else:
+            out = command_output(proc)
+            if "nothing to commit" in out:
+                self.notice = ("Nothing to commit", "info")
+            else:
+                self.notice = ("Committed changes", "ok")
+
+    def pull_ff(self) -> None:
+        proc = self.run_cmd([self.ds_bin, "pull"])
+        self.reload()
+        if proc.returncode != 0:
+            self.show_text("Pull failed", command_output(proc))
+            self.notice = ("Pull failed", "err")
+        else:
+            out = command_output(proc)
+            extra = " and relinked" if "relinking" in out else ""
+            self.notice = ("Pulled (fast-forward)" + extra, "ok")
+
+    def integrate_rebase(self) -> None:
+        if self.state.dirty:
+            self.notice = (
+                "Commit or stash changes before pull --rebase",
+                "warn",
+            )
+            return
+        before = str(git_read(self.repo, "rev-parse", "HEAD")).strip()
+        proc = self.run_cmd(
+            ["git", "-C", str(self.repo), "pull", "--rebase"],
+            env_extra={"GIT_EDITOR": "true"},
+        )
+        self.reload()
+        if proc.returncode == 0:
+            after = str(git_read(self.repo, "rev-parse", "HEAD")).strip()
+            adr = str(
+                git_read(
+                    self.repo,
+                    "diff",
+                    "--name-only",
+                    "--diff-filter=ADR",
+                    before,
+                    after,
+                )
+            ).strip()
+            if adr:
+                self.relink_after_update("Rebased onto remote")
+            else:
+                self.notice = ("Rebased onto remote", "ok")
+        elif self.state.operation:
+            self.notice = (
+                "Rebase stopped; resolve conflicts (e) or abort (a)",
+                "warn",
+            )
+        else:
+            self.show_text("Pull --rebase failed", command_output(proc))
+            self.notice = ("Pull --rebase failed", "err")
+
+    def _continue_args(self) -> list[str] | None:
+        op = self.state.operation
+        if op not in OP_CONTINUE:
+            return None
+        return [
+            "git",
+            "-C",
+            str(self.repo),
+            *OP_CONTINUE[op],
+        ]
+
+    def continue_operation(self) -> None:
+        op = self.state.operation
+        if not op:
+            return
+        args = self._continue_args()
+        if args is None:
+            self.notice = (f"Cannot continue {op} from here; use shell", "warn")
+            return
+        if self.state.conflicts:
+            self.notice = (
+                f"{len(self.state.conflicts)} conflict(s) still unresolved; "
+                "resolve them first",
+                "warn",
+            )
+            return
+        proc = self.run_cmd(args, env_extra={"GIT_EDITOR": "true"})
+        self.reload()
+        if proc.returncode != 0:
+            self.show_text(f"{op} --continue failed", command_output(proc))
+            self.notice = (f"Could not continue {op}", "err")
+            return
+        if self.state.operation:
+            if self.state.conflicts:
+                self.notice = (
+                    f"{op} stopped at next conflict(s); press e to resolve",
+                    "warn",
+                )
+            else:
+                self.notice = (
+                    f"{op} paused again; continue when ready",
+                    "warn",
+                )
+            return
+        self.relink_after_update(f"{op.capitalize()} finished")
+
+    def abort_operation(self) -> None:
+        op = self.state.operation
+        if not op:
+            return
+        details = "\n".join(self.state.conflicts[:12])
+        if self.state.conflicts and len(self.state.conflicts) > 12:
+            details += f"\n... and {len(self.state.conflicts) - 12} more"
+        question = (
+            "Reset the bisect?"
+            if op == "bisect"
+            else f"Abort the {op}? Resolutions made during it will be lost."
+        )
+        if not self.confirm(question, details):
+            return
+        args = OP_ABORT.get(op)
+        if args is None:
+            self.notice = (f"Cannot abort {op} from here; use shell", "warn")
+            return
+        proc = self.run_cmd(["git", "-C", str(self.repo), *args])
+        self.reload()
+        if proc.returncode != 0:
+            self.show_text(f"Abort {op} failed", command_output(proc))
+            self.notice = (f"Could not abort {op}", "err")
+        else:
+            self.notice = (
+                "Reset bisect" if op == "bisect" else f"Aborted {op}",
+                "ok",
+            )
+
+    def edit_conflicts(self) -> None:
+        s = self.state
+        files = list(s.conflicts)
+        if not files:
+            self.notice = ("No conflicts to edit", "info")
+            return
+        editor = editor_command()
+        if not editor:
+            self.show_text(
+                "No editor found",
+                "Set $VISUAL or $EDITOR, or use the shell action to resolve "
+                "conflicts manually.",
+            )
+            self.notice = ("No editor found", "err")
+            return
+
+        opened_ok: list[str] = []
+        failed: list[str] = []
+
+        def edit_all() -> int:
+            for rel in files:
+                path = self.repo / rel
+                if not path.exists():
+                    continue
+                print(
+                    f"\ndotsync: editing conflict {rel} "
+                    f"(save, then exit the editor to return)\n",
+                    flush=True,
+                )
+                try:
+                    proc = subprocess.run(editor + [rel], cwd=str(self.repo))
+                except OSError as exc:
+                    print(f"dotsync: could not start editor: {exc}")
+                    failed.append(rel)
+                    continue
+                if proc.returncode == 0:
+                    opened_ok.append(rel)
+                else:
+                    failed.append(rel)
+            return 0
+
+        self._interactive(edit_all)
+
+        resolved = [
+            rel
+            for rel in opened_ok
+            if not has_conflict_markers(self.repo / rel)
+        ]
+        if resolved:
+            self.run_cmd(["git", "-C", str(self.repo), "add", "--", *resolved])
+        self.reload()
+
+        remaining = [
+            rel
+            for rel in self.state.conflicts
+            if (self.repo / rel).exists()
+            and has_conflict_markers(self.repo / rel)
+        ]
+        missing = [
+            rel
+            for rel in self.state.conflicts
+            if not (self.repo / rel).exists()
+        ]
+        if failed:
+            self.show_text(
+                "Editor failed",
+                "Editor exited with an error for:\n" + "\n".join(failed),
+            )
+        if not self.state.conflicts and self.state.operation in OP_CONTINUE:
+            op = self.state.operation
+            if not failed and self.confirm(
+                f"Conflicts resolved and staged. Continue the {op} now?"
+            ):
+                self.continue_operation()
+            else:
+                self.notice = (
+                    f"Staged resolved files; press r to continue {op}",
+                    "ok",
+                )
+        elif remaining or missing:
+            bits = []
+            if remaining:
+                bits.append(f"{len(remaining)} still have conflict markers")
+            if missing:
+                bits.append(f"{len(missing)} missing (resolve via shell/stage)")
+            self.notice = (
+                "; ".join(bits) + " — press e to edit again",
+                "warn",
+            )
+        elif resolved:
+            self.notice = (
+                f"Staged {len(resolved)} resolved file(s)",
+                "ok",
+            )
+        else:
+            self.notice = ("No files were staged", "info")
+
+    def stage_conflicts(self) -> None:
+        files = list(self.state.conflicts)
+        if not files:
+            self.notice = ("No conflicts to stage", "info")
+            return
+        marked = [
+            rel
+            for rel in files
+            if (self.repo / rel).exists()
+            and has_conflict_markers(self.repo / rel)
+        ]
+        question = f"Stage all {len(files)} conflicted file(s) as resolved?"
+        if marked:
+            question = (
+                f"{len(marked)} file(s) still contain conflict markers. "
+                "Stage all conflicted files anyway?"
+            )
+        details = "\n".join(files[:12])
+        if len(files) > 12:
+            details += f"\n... and {len(files) - 12} more"
+        if not self.confirm(question, details):
+            return
+        proc = self.run_cmd(
+            ["git", "-C", str(self.repo), "add", "-A", "--", *files]
+        )
+        self.reload()
+        if proc.returncode != 0:
+            self.show_text("Stage failed", command_output(proc))
+            self.notice = ("Could not stage conflicts", "err")
+            return
+        if not self.state.conflicts and self.state.operation in OP_CONTINUE:
+            self.notice = (
+                f"Staged {len(files)} file(s); press r to continue "
+                f"{self.state.operation}",
+                "ok",
+            )
+        else:
+            self.notice = (f"Staged {len(files)} file(s)", "ok")
+
+    def relink(self, force: bool) -> None:
+        s = self.state
+        if force:
+            details = "\n".join(s.replaced[:12])
+            if len(s.replaced) > 12:
+                details += f"\n... and {len(s.replaced) - 12} more"
+            if not self.confirm(
+                f"Force relink {len(s.replaced)} replaced file(s)? "
+                "They are moved to <file>.bak.<timestamp> first.",
+                details,
+            ):
+                return
+        proc = self.relink_cmd(force)
+        out = command_output(proc)
+        warnings = relink_problem(proc, out)
+        backups = out.count("backing up existing")
+        self.reload()
+        if warnings:
+            self.show_text("Relink output", out)
+            self.notice = ("Relink reported warnings; see message", "warn")
+        elif backups:
+            self.notice = (
+                f"Relinked dotfiles ({backups} backed up)",
+                "ok",
+            )
+        else:
+            self.notice = ("Relinked dotfiles", "ok")
+
+    def show_report(self) -> None:
+        proc = self.run_cmd([self.ds_bin, "status"])
+        self.show_text("dotsync status", command_output(proc))
+
+    def open_shell(self) -> None:
+        shell = os.environ.get("SHELL") or "/bin/sh"
+
+        def run_shell() -> int:
+            print(
+                f"\ndotsync: opening {shell} in {self.repo}; "
+                "exit to return to the TUI\n",
+                flush=True,
+            )
+            try:
+                return subprocess.run([shell], cwd=str(self.repo)).returncode
+            except OSError as exc:
+                print(f"dotsync: could not start shell: {exc}")
+                return 1
+
+        self._interactive(run_shell)
+        self.reload()
+        self.notice = ("Returned from shell", "ok")
+
+    def quit(self) -> None:
+        if self.state.operation:
+            op = self.state.operation
+            if not self.confirm(
+                f"{op} is still in progress. Quit anyway?",
+                "Progress is kept. Reopen `dotsync tui` or use the shell "
+                "action to finish it with git.",
+            ):
+                return
+        self.running = False
+
+    # -- main loop ------------------------------------------------------
+
+    def run_action(self, action: Action) -> None:
+        if action.confirm and not self.confirm(action.confirm):
+            return
+        action.func()
+
+    def move_selection(self, delta: int) -> None:
+        if not self.actions:
+            return
+        self.selected = (self.selected + delta) % len(self.actions)
+
+    def draw(self) -> None:
+        self.screen.erase()
+        h, w = self.screen.getmaxyx()
+        if h < 6 or w < 24:
+            self.put(0, 0, "dotsync: terminal too small", curses.A_BOLD)
+            self.screen.refresh()
+            return
+
+        s = self.state
+        branch = s.branch
+        if branch is None:
+            if s.op_branch:
+                branch = f"{s.op_branch} (detached)"
+            else:
+                branch = "detached HEAD"
+        head = f" dotsync  {s.repo}  {branch}"
+        if s.upstream:
+            head += f" -> {s.upstream}"
+        self.put(0, 0, head.ljust(w), curses.A_REVERSE | curses.A_BOLD)
+        y = 1
+
+        def line(text: str, attr: int = 0) -> None:
+            nonlocal y
+            if y < h - 3:
+                self.put(y, 1, text, attr)
+                y += 1
+
+        def segments(segs: list[tuple[str, int]]) -> None:
+            nonlocal y
+            if y >= h - 3:
+                return
+            x = 1
+            for text, attr in segs:
+                if x >= w - 1:
+                    break
+                self.put(y, x, text, attr)
+                x += len(text)
+            y += 1
+
+        if s.operation:
+            color = "red" if s.conflicts else "yellow"
+            op_attr = self.attr(color) | curses.A_BOLD
+            header = f"{s.operation.upper()} IN PROGRESS"
+            if s.op_branch:
+                header += f" on {s.op_branch}"
+            if s.op_step:
+                header += f" (step {s.op_step[0]}/{s.op_step[1]})"
+            if s.conflicts:
+                header += f" - {len(s.conflicts)} conflicted file(s)"
+            line(header, op_attr)
+            if s.conflicts:
+                line(
+                    "Resolve conflicts in your editor, stage them, then "
+                    "Continue.",
+                    self.attr("yellow"),
+                )
+            elif s.paused:
+                line(
+                    "No conflicts pending: finish with Continue (r).",
+                    self.attr("yellow"),
+                )
+            else:
+                line(
+                    "Operation paused: Continue (r) when ready, or Abort (a).",
+                    self.attr("yellow"),
+                )
+
+        fetch_segs: list[tuple[str, int]] = []
+        if s.fetch_error:
+            fetch_segs.append(
+                (f"fetch failed: {s.fetch_error}", self.attr("red"))
+            )
+        elif s.fetch_age_s is None:
+            fetch_segs.append(("never fetched", self.attr("yellow")))
+        elif s.stale:
+            fetch_segs.append(
+                (
+                    f"fetch: {human_age(s.fetch_age_s)} ago (stale)",
+                    self.attr("yellow"),
+                )
+            )
+        else:
+            fetch_segs.append(
+                (f"fetch: {human_age(s.fetch_age_s)} ago", self.attr("green"))
+            )
+        segments(fetch_segs)
+
+        status: list[tuple[str, int]] = []
+        if s.dirty:
+            status.append(
+                (
+                    f"uncommitted {len(s.dirty)}",
+                    self.attr("yellow") | curses.A_BOLD,
+                )
+            )
+        if s.ahead > 0 and s.behind > 0:
+            status.append(
+                (
+                    f"diverged (push {s.ahead}, pull {s.behind})",
+                    self.attr("yellow") | curses.A_BOLD,
+                )
+            )
+        else:
+            if s.ahead > 0:
+                status.append(
+                    (f"to push {s.ahead}", self.attr("yellow") | curses.A_BOLD)
+                )
+            if s.behind > 0:
+                status.append(
+                    (f"to pull {s.behind}", self.attr("yellow") | curses.A_BOLD)
+                )
+        if s.missing:
+            status.append(
+                (f"missing links {len(s.missing)}", self.attr("yellow"))
+            )
+        if s.replaced:
+            status.append(
+                (f"replaced links {len(s.replaced)}", self.attr("yellow"))
+            )
+        if not status:
+            if s.operation:
+                status.append(
+                    (f"{len(s.conflicts)} conflict(s)", self.attr("yellow"))
+                    if s.conflicts
+                    else ("no pending changes", self.attr("green"))
+                )
+            else:
+                status.append(("clean and in sync", self.attr("green")))
+        segments(
+            [
+                (text + "   ", attr)
+                for text, attr in status
+            ]
+        )
+
+        # Actions are anchored above the notice/footer lines.
+        actions_start = max(y + 1, h - 3 - len(self.actions))
+        if y < actions_start:
+            file_rows = actions_start - y
+            file_lines: list[tuple[str, int]] = []
+            seen = set()
+            for rel in s.conflicts:
+                file_lines.append(
+                    (f"conflict  {rel}", self.attr("red") | curses.A_BOLD)
+                )
+                seen.add(rel)
+            for xy, rel in s.dirty:
+                if rel in seen:
+                    continue
+                file_lines.append((f"{xy}        {rel}", 0))
+            if file_lines:
+                if file_rows >= 2:
+                    self.put(y, 1, "Files:", curses.A_BOLD)
+                    y += 1
+                    file_rows -= 1
+                shown = file_lines[: max(0, file_rows - 1)]
+                for idx, (text, attr) in enumerate(shown):
+                    self.put(y + idx, 2, text, attr)
+                y += len(shown)
+                left = len(file_lines) - len(shown)
+                if left > 0 and y < actions_start:
+                    self.put(y, 2, f"... and {left} more (v shows report)")
+
+        for i, action in enumerate(self.actions):
+            ay = actions_start + i
+            if ay >= h - 2:
+                break
+            marker = ">" if i == self.selected else " "
+            text = f" {marker} [{action.key}] {action.label}"
+            if i == self.selected:
+                attr = curses.A_REVERSE | curses.A_BOLD
+            elif action.primary:
+                attr = curses.A_BOLD
+            else:
+                attr = 0
+            self.put(ay, 1, text, attr)
+
+        notice_text, kind = self.notice
+        nattr = {
+            "ok": self.attr("green"),
+            "warn": self.attr("yellow"),
+            "err": self.attr("red"),
+        }.get(kind, 0)
+        self.put(h - 2, 0, (" " + notice_text).ljust(w), nattr)
+        self.put(
+            h - 1,
+            0,
+            " Up/Down select  Enter run  letter=shortcut  R refresh  "
+            "q quit".ljust(w),
+            curses.A_REVERSE,
+        )
+        self.screen.refresh()
+
+    def run(self) -> None:
+        while self.running:
+            self.draw()
+            ch = self.screen.getch()
+            if ch in (curses.KEY_UP, ord("k")):
+                self.move_selection(-1)
+            elif ch in (curses.KEY_DOWN, ord("j")):
+                self.move_selection(1)
+            elif ch in (10, 13, curses.KEY_ENTER):
+                if self.actions:
+                    self.run_action(self.actions[self.selected])
+            elif ch == ord("R"):
+                self.reload()
+                self.notice = ("Refreshed", "info")
+            elif ch in (ord("?"),):
+                self.show_text(
+                    "dotsync tui",
+                    "Up/Down, j/k: select action\n"
+                    "Enter: run selected action\n"
+                    "Action letters (shown in brackets): run directly\n"
+                    "R: refresh state\n"
+                    "q: quit\n\n"
+                    "For diverged histories use Integrate (pull --rebase). "
+                    "If a conflict stops a rebase, edit/stage the files and "
+                    "Continue; a rebase left paused after a manual commit is "
+                    "finished by Continue too.",
+                )
+            elif ch == curses.KEY_RESIZE:
+                continue
+            else:
+                try:
+                    key = chr(ch)
+                except (ValueError, OverflowError):
+                    continue
+                action = next(
+                    (a for a in self.actions if a.key == key), None
+                )
+                if action:
+                    self.run_action(action)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="dotsync-tui",
+        description="Interactive terminal UI for dotsync.",
+    )
+    parser.add_argument(
+        "--dump",
+        action="store_true",
+        help="print the collected state as JSON and exit",
+    )
+    args = parser.parse_args(argv)
+    repo = resolve_repo()
+    try:
+        if args.dump:
+            state = collect_state(repo)
+            print(json.dumps(asdict(state), indent=2, sort_keys=True))
+            return 0
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+            print(
+                "dotsync tui needs an interactive terminal (TTY)",
+                file=sys.stderr,
+            )
+            return 1
+        try:
+            locale.setlocale(locale.LC_ALL, "")
+        except locale.Error:
+            pass
+        curses.wrapper(lambda screen: App(screen, repo).run())
+        state = collect_state(repo)
+        if state.operation:
+            print(
+                f"dotsync: {state.operation} is still in progress; "
+                "run `dotsync tui` or finish it with git."
+            )
+        return 0
+    except (RuntimeError, OSError) as exc:
+        print(f"dotsync-tui: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
