@@ -26,9 +26,10 @@ can also edit in Neovim. Default file: `~/docs/notes/plan.md`; change it in
 - `[ ]` toggles done, writing the file. The field at the bottom adds a task
   to today. `edit` opens the file in Neovim in a new tab.
 - Notifies (toast + sound) when a block starts, and when it ends unticked.
-  Clicking the start toast goes to the task's space. Alerts fire only while
-  the `focus` layout is shown, and only within 5 min of the time, so
-  opening Herdr late doesn't replay the morning.
+  Clicking the start toast goes to the task's space. Alerts fire while a
+  layout with this block is shown (the shipped `focus` layout, or the
+  Thesis cockpit), and only within 5 min of the time, so opening Herdr
+  late doesn't replay the morning.
 - Publishes `shared("focus.plan")` = `{ day, current, next }`; the
   `focus-bar` mod shows it ("⏱ 25m left · ...").
 

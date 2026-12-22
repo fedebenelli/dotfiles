@@ -1,8 +1,9 @@
 {
   "zoom": 1.2000000476837158,
   "sounds": {
-    "enabled": true
+    "enabled": false
   },
+  "font": "IBM Plex Mono",
   "font_ligatures": false,
   "terminal_rtl": false,
   "terminal_line_height": 1.0,

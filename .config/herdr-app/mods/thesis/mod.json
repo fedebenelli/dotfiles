@@ -1,0 +1,29 @@
+{
+  "place": "none",
+  "palette": [
+    {
+      "title": "Thesis layout",
+      "command": "layout.switch",
+      "args": { "name": "thesis" },
+      "words": "thesis latex build zotero"
+    },
+    {
+      "title": "Thesis: build",
+      "command": "thesis.build",
+      "group": "Thesis",
+      "words": "tectonic latex compile"
+    },
+    {
+      "title": "Thesis: nomenclature check",
+      "command": "thesis.nomen",
+      "group": "Thesis",
+      "words": "symbols acronyms refs"
+    },
+    {
+      "title": "Thesis: reread sources",
+      "command": "thesis.refresh",
+      "group": "Thesis",
+      "words": "citations audit"
+    }
+  ]
+}
