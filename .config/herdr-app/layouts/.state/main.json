@@ -2,7 +2,7 @@
   "nodes": {
     "agents": {
       "size": {
-        "weight": 1.5368972
+        "weight": 1.32441
       }
     },
     "panel-body": {
@@ -10,18 +10,14 @@
     },
     "sidebar": {
       "size": {
-        "px": 374.0
+        "px": 433.0
       }
     },
     "spaces": {
       "size": {
-        "weight": 0.46310273
+        "weight": 0.6755897
       }
     }
-  },
-  "theme": {
-    "light": "paper",
-    "dark": "matrix"
   },
   "file": {
     "id": "root",

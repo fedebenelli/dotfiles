@@ -1,14 +1,14 @@
 {
-  "zoom": 1,
-  "theme": "matrix",
-  "ui_font": "IBM Plex Mono",
+  "zoom": 1.2000000476837158,
   "sounds": {
     "enabled": true
   },
   "font_ligatures": false,
   "terminal_rtl": false,
-  "terminal_line_height": 1,
-  "terminal_cell_width": 1,
-  "terminal_scroll_speed": 1,
-  "minimum_contrast": 1
+  "terminal_line_height": 1.0,
+  "terminal_cell_width": 1.0,
+  "terminal_scroll_speed": 1.0,
+  "ui_font": "IBM Plex Mono",
+  "minimum_contrast": 1.0,
+  "theme": "matrix"
 }
